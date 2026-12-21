@@ -23,7 +23,7 @@ Object.defineProperty(globalThis, 'localStorage', {
 
 const { fetchWithTimeout } = await import('../common/fetchWithTimeout.js');
 const i18next = (await import('../common/i18n.js')).default;
-const { localName, translatePlaces, translateNow, PLACE_NAMES_EVENT } = await import('./place-names.js');
+const { localName, translatePlaces, translateNow, rememberTranslation, PLACE_NAMES_EVENT } = await import('./place-names.js');
 
 const tripoli = { city: 'Tripoli', country: 'Greece', latitude: 37.5103, longitude: 22.3724 };
 const elefsina = { name: 'Elefsina', country: 'Greece', latitude: '38.0400', longitude: '23.5400' };
@@ -31,8 +31,17 @@ const TRIPOLI_KEY = '37.51,22.37';
 
 const greekTripoli = { city: 'Τρίπολη', country: 'Ελλάδα' };
 
-function respondWith(city, country_name) {
-    fetchWithTimeout.mockResolvedValue({ ok: true, json: async () => ({ city, country_name }) });
+// Answers like the suggestion endpoint: a same-named place far away first, then the one at the stored coordinates
+function respondWith(city, country, region = '') {
+    fetchWithTimeout.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+            suggestions: [
+                { name: city, country: 'Λιβύη', region: '', latitude: 32.887, longitude: 13.187 },
+                { name: city, country, region, latitude: 37.5096, longitude: 22.3788 },
+            ],
+        }),
+    });
 }
 
 function storeTranslation(key, lang, names) {
@@ -56,6 +65,28 @@ beforeEach(async () => {
 
 afterEach(() => {
     vi.useRealTimers();
+});
+
+describe('rememberTranslation', () => {
+    it('saves names already known in Greek without a lookup, and announces them', async () => {
+        await setLanguage('el');
+        const listener = vi.fn();
+        window.addEventListener(PLACE_NAMES_EVENT, listener);
+
+        rememberTranslation({ ...tripoli, region: 'Peloponnese' }, { ...greekTripoli, region: 'Πελοπόννησος' });
+
+        expect(localName({ ...tripoli, region: 'Peloponnese' })).toEqual({ ...greekTripoli, region: 'Πελοπόννησος' });
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(fetchWithTimeout).not.toHaveBeenCalled();
+        window.removeEventListener(PLACE_NAMES_EVENT, listener);
+    });
+
+    it('saves nothing in English, or for a place without coordinates', async () => {
+        rememberTranslation(tripoli, greekTripoli);
+        await setLanguage('el');
+        rememberTranslation({ city: 'Tripoli', country: 'Greece' }, greekTripoli);
+        expect(localStorage.getItem('placeNames')).toBeNull();
+    });
 });
 
 describe('localName', () => {
@@ -94,16 +125,15 @@ describe('localName', () => {
 });
 
 describe('translatePlaces', () => {
-    it('sends the stored region with the lookup and fetches again a translation saved before regions existed', async () => {
+    it('fetches again a translation saved before regions existed, and takes the region from the nearest match', async () => {
         await setLanguage('el');
         storeTranslation(TRIPOLI_KEY, 'el', greekTripoli);
-        fetchWithTimeout.mockResolvedValue({ ok: true, json: async () => ({ city: 'Τρίπολη', country_name: 'Ελλάδα', state: 'Πελοπόννησος' }) });
+        respondWith('Τρίπολη', 'Ελλάδα', 'Πελοπόννησος');
 
         translatePlaces([{ ...tripoli, region: 'Peloponnese' }]);
         await vi.runAllTimersAsync();
 
         expect(fetchWithTimeout).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(fetchWithTimeout.mock.calls[0][1].body)).toEqual({ city: 'Tripoli', country: 'Greece', state: 'Peloponnese', lang: 'el' });
         expect(localName({ ...tripoli, region: 'Peloponnese' }).region).toBe('Πελοπόννησος');
 
         // Now it has a region, so a second call costs nothing
@@ -124,11 +154,25 @@ describe('translatePlaces', () => {
         window.removeEventListener(PLACE_NAMES_EVENT, announced);
 
         expect(fetchWithTimeout).toHaveBeenCalledTimes(1);
-        const [url, options] = fetchWithTimeout.mock.calls[0];
-        expect(url).toBe('/api/Forward_Location');
-        expect(JSON.parse(options.body)).toEqual({ city: 'Tripoli', country: 'Greece', lang: 'el' });
+        expect(fetchWithTimeout.mock.calls[0][0]).toBe('/api/Suggest_Location?q=Tripoli&lang=el');
+        // Libya's Tripoli came first in the answer, the one at the stored coordinates is taken
         expect(localName(tripoli)).toEqual(greekTripoli);
         expect(announced).toHaveBeenCalledTimes(1);
+    });
+
+    it('stores nothing when no place with that name is within 20 km of the stored coordinates', async () => {
+        await setLanguage('el');
+        fetchWithTimeout.mockResolvedValue({
+            ok: true,
+            json: async () => ({ suggestions: [{ name: 'Τρίπολη', country: 'Λιβύη', region: '', latitude: 32.887, longitude: 13.187 }] }),
+        });
+
+        translatePlaces([tripoli]);
+        await vi.runAllTimersAsync();
+
+        expect(fetchWithTimeout).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem('placeNames')).toBeNull();
+        expect(localName(tripoli)).toEqual({ city: 'Tripoli', country: 'Greece' });
     });
 
     it('does not ask again for a place that is already translated', async () => {

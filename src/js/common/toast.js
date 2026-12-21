@@ -1,3 +1,4 @@
+import Toast from 'bootstrap/js/dist/toast';
 import i18next from './i18n.js';
 
 // Builds and shows a Bootstrap toast, self-removes from the DOM once it's dismissed
@@ -41,7 +42,7 @@ function showToast(message, type = 'success', duration = 5000) {
 
     toastContainer.appendChild(toastEl);
 
-    const toast = new bootstrap.Toast(toastEl, {
+    const toast = new Toast(toastEl, {
         delay: duration
     });
 

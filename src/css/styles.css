@@ -53,7 +53,19 @@ h2,h3{
   border-radius: 20px;
 }
 
+/* While it asks for location the widget is just its two buttons, without the box around them */
+#current_weather.location-ask{
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  background-color: transparent;
+  border: 0;
+}
 
+#current_weather .location-choice{
+  font-size: 2rem;
+  padding: 0.25rem 3rem;
+}
 
 #current_weather img{
    max-width: 40px;
@@ -103,20 +115,11 @@ a:hover, a:focus{
   color: var(--bs-text); 
 }
 
-.status{
-  background-color: var(--bs-secondary);
-  color: var(--bs-text);
-  font-size: 1.5rem;
-}
-
 .submit-btn{
-  width: 10rem;
+  width: auto;
+  min-width: 10rem;
   height: 3rem;
-}
-.submit-btn:hover,  .submit-btn:active{
-  background: linear-gradient(60deg, var(--bs-secondary) 10%, var(--bs-secondary-light) 60%, var(--bs-secondary));
-  color: var(--bs-text);
-  border: 0;
+  white-space: nowrap;
 }
 
 .form-control:focus{

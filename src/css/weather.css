@@ -34,13 +34,42 @@ header{
     border: 0;
 }
 
-#city-input{
+/* Wraps each search input with its grey suggestion text, and takes the input's place in the panel layout */
+.ghost-field{
+    position: relative;
     margin: 0 10px;
+    width: auto;
+    min-width: 0;
+    max-width: 420px;
 }
 
-#state-input, #country-input{
-    margin: 0 10px;
+#search-section .ghost-field input{
+    width: 100%;
+    max-width: none;
 }
+
+/* Lies exactly over the input's text: same padding, border width and font, the typed part invisible */
+.ghost-text{
+    position: absolute;
+    inset: 0;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid transparent;
+    line-height: 1.5;
+    white-space: pre;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.ghost-typed{
+    color: transparent;
+}
+
+.ghost-rest{
+    color: rgba(255, 255, 255, 0.55);
+    pointer-events: auto;
+    cursor: pointer;
+}
+
 
 .nav-button:hover{
     transform: scale(1.25);
@@ -107,7 +136,9 @@ h1, h2, h3, .nav-link, i{
     padding: .375rem .75rem;
 }
 
+/* Fixed, so it stays under the sticky navbar instead of scrolling up over it */
 .lang-switcher {
+    position: fixed;
     z-index: 1030;
     background-color: rgba(20, 30, 45, 0.55);
     border-color: rgba(240, 248, 255, 0.6);
@@ -121,8 +152,71 @@ h1, h2, h3, .nav-link, i{
     background-color: rgba(240, 248, 255, 0.25);
 }
 
+/* Same level and look as the language switcher: in the left corner on phones, next to the switcher from medium screens up */
+.location-button {
+    position: fixed;
+    top: calc(var(--navbar-height, 4.5rem) + 0.5rem);
+    left: 1rem;
+    z-index: 1030;
+    padding: 0.25rem 0.7rem;
+    border: 2px solid rgba(240, 248, 255, 0.6);
+    border-radius: 20px;
+    background-color: rgba(20, 30, 45, 0.55);
+    color: aliceblue;
+    font-size: 0.9rem;
+    cursor: pointer;
+}
+
+@media (min-width: 768px) {
+    .location-button {
+        left: auto;
+        right: calc(1rem + var(--lang-switcher-width, 5.5rem) + 1.5rem);
+    }
+}
+
+.location-button:hover {
+    background-color: rgba(20, 30, 45, 0.75);
+}
+
+.location-button:focus-visible {
+    outline: 2px solid aliceblue;
+    outline-offset: 2px;
+}
+
+/* Neither is needed while searching, and they would cover the search fields */
+body.search-open .lang-switcher,
+body.search-open .location-button {
+    display: none;
+}
+
+@media print {
+    .location-button {
+        display: none;
+    }
+}
+
 .icon-button:hover{
     transform: scale(1.1);
+}
+
+body.location-prompt-open{
+    background-image: var(--image);
+}
+
+.location-prompt{
+    background-color: var(--bs-primary);
+    color: var(--bs-text);
+    border: 2px solid var(--bs-secondary);
+    border-radius: 20px;
+}
+
+.location-prompt h1{
+    color: var(--bs-text-secondary);
+    font-weight: bold;
+}
+
+.location-prompt i{
+    color: inherit;
 }
 
 .icon-button {
@@ -275,7 +369,7 @@ h1, h2, h3, .nav-link, i{
         align-items: center;
     }
 
-    #city-input, #state-input, #country-input{
+    .ghost-field{
         flex: 1 1 140px;
         max-width: 250px;
     }

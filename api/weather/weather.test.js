@@ -35,10 +35,8 @@ vi.mock('../lib/prisma.js', () => ({
 }));
 
 vi.mock('web-push', () => ({
-    default: {
-        setVapidDetails: vi.fn(),
-        sendNotification: vi.fn(),
-    },
+    setVapidDetails: vi.fn(),
+    sendNotification: vi.fn(),
 }));
 
 vi.mock('@upstash/redis', () => ({
@@ -53,7 +51,7 @@ vi.mock('@upstash/redis', () => ({
 const { Redis } = await import('@upstash/redis');
 const { rateLimiter } = await import('../lib/rateLimiter.js');
 const { prisma } = await import('../lib/prisma.js');
-const webpush = (await import('web-push')).default;
+const webpush = await import('web-push');
 const weatherHandler = (await import('./weather.js')).default;
 
 const redis = Redis.fromEnv.mock.results[0].value;
@@ -70,6 +68,8 @@ const mockWeatherData = {
         uv_index: [5],
         is_day: [1],
         weather_code: [0],
+        precipitation_probability: [40],
+        precipitation: [0.6],
     },
     daily: {
         time: [nowIso.split('T')[0]],
@@ -77,6 +77,8 @@ const mockWeatherData = {
         temperature_2m_min: [15],
         sunrise: [nowIso],
         sunset: [nowIso],
+        precipitation_probability_max: [70],
+        precipitation_sum: [3.2],
     },
 };
 const mockAirQualityData = {
@@ -204,6 +206,30 @@ describe('weather handler', () => {
         expect(payload.current.code).toBe(0);
         expect(payload.current.condition).toBe('Clear sky');
         expect(payload.hourly[0].code).toBe(0);
+    });
+
+    it('passes the chance and amount of precipitation through for every hour and day', async () => {
+        const res = createMockRes();
+        await weatherHandler(createMockReq({ body: { lat: 10.5, lon: 20.5 } }), res);
+
+        const payload = res.json.mock.calls[0][0];
+        expect(payload.hourly[0]).toMatchObject({ precipitationProbability: 40, precipitation: 0.6 });
+        expect(payload.daily[0]).toMatchObject({ precipitationProbability: 70, precipitationSum: 3.2 });
+    });
+
+    it('sets the precipitation fields to null when the upstream leaves them out', async () => {
+        const { precipitation_probability, precipitation, ...hourly } = mockWeatherData.hourly;
+        const { precipitation_probability_max, precipitation_sum, ...daily } = mockWeatherData.daily;
+        global.fetch = vi.fn((url) => Promise.resolve({
+            ok: true,
+            json: async () => (String(url).includes('air-quality') ? mockAirQualityData : { hourly, daily }),
+        }));
+        const res = createMockRes();
+        await weatherHandler(createMockReq({ body: { lat: 10.6, lon: 20.6 } }), res);
+
+        const payload = res.json.mock.calls[0][0];
+        expect(payload.hourly[0]).toMatchObject({ precipitationProbability: null, precipitation: null });
+        expect(payload.daily[0]).toMatchObject({ precipitationProbability: null, precipitationSum: null });
     });
 
     it('still returns 200 when caching the fresh result fails', async () => {
@@ -389,6 +415,21 @@ describe('weather subscribe', () => {
         expect(res.status).toHaveBeenCalledWith(200);
     });
 
+    it('stores the position rounded to about 1 km, never the exact one it was sent', async () => {
+        const req = createMockReq({
+            query: { action: 'subscribe' },
+            body: { subscription: validSubscription, latitude: 37.983812, longitude: 23.727539 },
+        });
+        await weatherHandler(req, createMockRes());
+
+        expect(prisma.pushSubscription.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                update: expect.objectContaining({ latitude: 37.98, longitude: 23.73 }),
+                create: expect.objectContaining({ latitude: 37.98, longitude: 23.73 }),
+            })
+        );
+    });
+
     it('stores the language of the subscription, English when it is missing or unsupported', async () => {
         const subscribeWith = async (lang) => {
             const req = createMockReq({
@@ -562,6 +603,7 @@ describe('weather notify', () => {
             weather_code: [1, 61],
             temperature_2m_max: [22, 18],
             temperature_2m_min: [12, 9],
+            precipitation_probability_max: [10, 80],
         },
     };
 
@@ -641,7 +683,7 @@ describe('weather notify', () => {
                 icon: '/assets/weather-icons/showers-day.png',
                 img: '/assets/weather-images/rain-day.jpg',
                 title: "Tomorrow's weather in Athens",
-                body: 'Rain: Slight, 9° - 18°',
+                body: 'Rain: Slight, 9° - 18°, 80% chance of rain',
                 actions: [
                     { action: 'view-forecast', title: 'Open Forecast' },
                     { action: 'dismiss', title: 'Dismiss' },
@@ -665,7 +707,7 @@ describe('weather notify', () => {
 
         const payload = JSON.parse(webpush.sendNotification.mock.calls[0][1]);
         expect(payload.title).toBe('Πρόγνωση για αύριο: Τρίπολη');
-        expect(payload.body).toBe('Βροχή: Ασθενής, 9° - 18°');
+        expect(payload.body).toBe('Βροχή: Ασθενής, 9° - 18°, πιθανότητα βροχής 80%');
         expect(payload.actions.map((action) => action.title)).toEqual(['Άνοιγμα πρόγνωσης', 'Απόρριψη']);
     });
 

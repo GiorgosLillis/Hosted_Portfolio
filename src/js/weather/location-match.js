@@ -13,7 +13,9 @@ export function isSameLocation(a, b) {
 
     const aName = a.name ?? a.city;
     const bName = b.name ?? b.city;
-    return Boolean(aName && bName && a.country && b.country) &&
-        aName.toLowerCase() === bName.toLowerCase() &&
+    if (!aName || !bName || !a.country || !b.country) {
+        return false;
+    }
+    return aName.toLowerCase() === bName.toLowerCase() &&
         a.country.toLowerCase() === b.country.toLowerCase();
 }

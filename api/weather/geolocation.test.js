@@ -34,11 +34,12 @@ describe('geolocation handler', () => {
         expect(res.status).toHaveBeenCalledWith(204);
     });
 
-    it('rejects an unknown or missing action with 400', async () => {
-        const req = createMockReq({ body: {}, query: {} });
-        const res = createMockRes();
-        await geolocationHandler(req, res);
-        expect(res.status).toHaveBeenCalledWith(400);
+    it('rejects an unknown or missing action with 400, including the removed Nominatim name search', async () => {
+        for (const query of [{}, { action: 'forward' }]) {
+            const res = createMockRes();
+            await geolocationHandler(createMockReq({ body: { city: 'Athens' }, query }), res);
+            expect(res.status, JSON.stringify(query)).toHaveBeenCalledWith(400);
+        }
     });
 
     describe('reverse action', () => {
@@ -87,6 +88,17 @@ describe('geolocation handler', () => {
                 country: 'GR',
                 city: 'Athens',
             });
+        });
+
+        it('reads the position from a GET query and sends Nominatim only a position rounded to about 1 km', async () => {
+            const req = createMockReq({ method: 'GET', query: { action: 'reverse', lat: '37.983812', lon: '23.727539' } });
+            const res = createMockRes();
+            await geolocationHandler(req, res);
+
+            expect(res.status).toHaveBeenCalledWith(200);
+            const [url] = global.fetch.mock.calls[0];
+            expect(url).toContain('lat=37.98&lon=23.73');
+            expect(url).not.toContain('37.983812');
         });
 
         it('returns the plain place name when Nominatim reports a whole municipality as the city', async () => {
@@ -150,130 +162,121 @@ describe('geolocation handler', () => {
         });
     });
 
-    describe('forward action', () => {
-        const mockOsmResult = [{
-            lat: '37.98',
-            lon: '23.72',
-            name: 'Athens',
-            address: {
-                country: 'Greece',
-                country_code: 'gr',
-                city: 'Athens',
-            },
-        }];
+    describe('suggest action', () => {
+        const openMeteoResults = {
+            results: [
+                { id: 734077, name: 'Thessaloniki', latitude: 40.64, longitude: 22.93, country_code: 'GR', country: 'Greece', admin1: 'Central Macedonia' },
+                { id: 6164831, name: 'Thessalon', latitude: 46.25, longitude: -83.56, country_code: 'CA', country: 'Canada' },
+                { id: 1, name: 'Research Station', latitude: -75, longitude: 0 },
+            ],
+        };
+        const suggest = (query) => createMockReq({ method: 'GET', query: { action: 'suggest', ...query } });
 
         beforeEach(() => {
-            stubFetchSuccess(mockOsmResult);
+            stubFetchSuccess(openMeteoResults);
+        });
+
+        it('returns the matches as places, with an empty region when there is none, and drops results without a country', async () => {
+            const res = createMockRes();
+            await geolocationHandler(suggest({ q: 'Thess' }), res);
+
+            expect(res.status).toHaveBeenCalledWith(200);
+            expect(res.json).toHaveBeenCalledWith({
+                suggestions: [
+                    { id: 734077, name: 'Thessaloniki', region: 'Central Macedonia', country: 'Greece', countryCode: 'GR', latitude: 40.64, longitude: 22.93 },
+                    { id: 6164831, name: 'Thessalon', region: '', country: 'Canada', countryCode: 'CA', latitude: 46.25, longitude: -83.56 },
+                ],
+            });
+        });
+
+        it('returns an empty list when nothing matches', async () => {
+            stubFetchSuccess({ generationtime_ms: 0.1 });
+            const res = createMockRes();
+            await geolocationHandler(suggest({ q: 'Xqzv' }), res);
+            expect(res.json).toHaveBeenCalledWith({ suggestions: [] });
+        });
+
+        it('asks Open-Meteo in the requested language, English for anything unsupported', async () => {
+            const askedFor = async (lang) => {
+                await geolocationHandler(suggest({ q: 'Θεσσ', lang }), createMockRes());
+                return global.fetch.mock.calls.at(-1)[0];
+            };
+
+            expect(await askedFor('el')).toContain('language=el');
+            expect(await askedFor('fr')).toContain('language=en');
+            expect(await askedFor(undefined)).toContain('language=en');
+            expect(global.fetch.mock.calls.at(-1)[0]).toContain(`name=${encodeURIComponent('Θεσσ')}`);
+        });
+
+        it('rejects missing, too short, too long or non-string text with 400, without calling Open-Meteo', async () => {
+            for (const q of [undefined, '', ' a ', 'a'.repeat(101), ['Athens']]) {
+                const res = createMockRes();
+                await geolocationHandler(suggest({ q }), res);
+                expect(res.status, JSON.stringify(q)).toHaveBeenCalledWith(400);
+            }
+            expect(global.fetch).not.toHaveBeenCalled();
+        });
+
+        it('allows more requests per minute than the location lookup, since typing and translations share it', async () => {
+            await geolocationHandler(createMockReq({ method: 'GET', query: { action: 'suggest', q: 'Ath' }, headers: { 'x-forwarded-for': '9.9.9.9' } }), createMockRes());
+            expect(rateLimiter).toHaveBeenCalledWith('suggest_location_attempt:9.9.9.9', 120, 60);
         });
 
         it('rejects when rate limited with 429', async () => {
             rateLimiter.mockResolvedValueOnce({ allowed: false, ttl: 30 });
-            const req = createMockReq({ body: { city: 'Athens' }, query: { action: 'forward' } });
             const res = createMockRes();
-            await geolocationHandler(req, res);
+            await geolocationHandler(suggest({ q: 'Ath' }), res);
             expect(res.status).toHaveBeenCalledWith(429);
         });
 
-        it('rejects a missing city with 400', async () => {
-            const req = createMockReq({ body: {}, query: { action: 'forward' } });
-            const res = createMockRes();
-            await geolocationHandler(req, res);
-            expect(res.status).toHaveBeenCalledWith(400);
+        it('propagates an upstream error status and returns 500 when the call throws', async () => {
+            global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 400, json: async () => ({ error: true, reason: 'bad' }) });
+            const failed = createMockRes();
+            await geolocationHandler(suggest({ q: 'Ath' }), failed);
+            expect(failed.status).toHaveBeenCalledWith(400);
+
+            global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
+            const thrown = createMockRes();
+            await geolocationHandler(suggest({ q: 'Ath' }), thrown);
+            expect(thrown.status).toHaveBeenCalledWith(500);
         });
+    });
 
-        it('rejects a city name over 100 characters with 400', async () => {
-            const req = createMockReq({ body: { city: 'a'.repeat(101) }, query: { action: 'forward' } });
+    describe('place action', () => {
+        const place = (id) => createMockReq({ method: 'GET', query: { action: 'place', id } });
+
+        it('returns the place with its English names', async () => {
+            stubFetchSuccess({ id: 734077, name: 'Thessaloniki', latitude: 40.64, longitude: 22.93, country_code: 'GR', country: 'Greece', admin1: 'Central Macedonia' });
             const res = createMockRes();
-            await geolocationHandler(req, res);
-            expect(res.status).toHaveBeenCalledWith(400);
-        });
+            await geolocationHandler(place('734077'), res);
 
-        it('rejects an overly long country with 400', async () => {
-            const req = createMockReq({ body: { city: 'Athens', country: 'a'.repeat(101) }, query: { action: 'forward' } });
-            const res = createMockRes();
-            await geolocationHandler(req, res);
-            expect(res.status).toHaveBeenCalledWith(400);
-        });
-
-        it('returns formatted location data on a successful lookup', async () => {
-            const req = createMockReq({ body: { city: 'ForwardCity1', country: 'GR' }, query: { action: 'forward' } });
-            const res = createMockRes();
-            await geolocationHandler(req, res);
-
+            expect(global.fetch.mock.calls[0][0]).toContain('/get?id=734077&language=en');
             expect(res.status).toHaveBeenCalledWith(200);
-            expect(res.json).toHaveBeenCalledWith({
-                latitude: '37.98',
-                longitude: '23.72',
-                country_name: 'Greece',
-                country: 'GR',
-                city: 'Athens',
-            });
+            expect(res.json).toHaveBeenCalledWith({ id: 734077, name: 'Thessaloniki', region: 'Central Macedonia', country: 'Greece', countryCode: 'GR', latitude: 40.64, longitude: 22.93 });
         });
 
-        it('rejects a state over 100 characters or that is not a string with 400', async () => {
-            for (const state of ['a'.repeat(101), 42, ['Crete'], {}]) {
+        it('rejects an id that is not a whole number with 400, without calling Open-Meteo', async () => {
+            stubFetchSuccess({});
+            for (const id of [undefined, '', '12a', '-5', '1.5', '12345678901', ['1']]) {
                 const res = createMockRes();
-                await geolocationHandler(createMockReq({ body: { city: 'Athens', country: 'GR', state }, query: { action: 'forward' } }), res);
-                expect(res.status, JSON.stringify(state)).toHaveBeenCalledWith(400);
+                await geolocationHandler(place(id), res);
+                expect(res.status, JSON.stringify(id)).toHaveBeenCalledWith(400);
             }
+            expect(global.fetch).not.toHaveBeenCalled();
         });
 
-        it('passes the optional state on to the search, and leaves it out when it is not given', async () => {
-            const askedFor = async (body) => {
-                await geolocationHandler(createMockReq({ body, query: { action: 'forward' } }), createMockRes());
-                return global.fetch.mock.calls.at(-1)[0];
-            };
-
-            expect(await askedFor({ city: 'StateCity', country: 'GR', state: 'Central Macedonia' })).toContain('&state=Central%20Macedonia&');
-            expect(await askedFor({ city: 'NoStateCity', country: 'GR' })).not.toContain('state=');
-            expect(await askedFor({ city: 'EmptyStateCity', country: 'GR', state: '' })).not.toContain('state=');
-        });
-
-        it('asks for place names in the requested language, English for anything unsupported', async () => {
-            const askedFor = async (lang) => {
-                const req = createMockReq({ body: { city: 'LangCity', country: 'GR', lang }, query: { action: 'forward' } });
-                await geolocationHandler(req, createMockRes());
-                return global.fetch.mock.calls.at(-1)[0];
-            };
-
-            expect(await askedFor('el')).toContain('accept-language=el');
-            expect(await askedFor('fr')).toContain('accept-language=en');
-            expect(await askedFor(undefined)).toContain('accept-language=en');
-        });
-
-        it('returns 404 when no results are found', async () => {
-            stubFetchSuccess([]);
-            const req = createMockReq({ body: { city: 'ForwardCity2', country: 'XX' }, query: { action: 'forward' } });
+        it('returns 404 for an id without a usable place', async () => {
+            stubFetchSuccess({ id: 1, name: 'Research Station' });
             const res = createMockRes();
-            await geolocationHandler(req, res);
+            await geolocationHandler(place('1'), res);
             expect(res.status).toHaveBeenCalledWith(404);
-        });
-
-        it('propagates an upstream error status', async () => {
-            global.fetch = vi.fn().mockResolvedValue({
-                ok: false,
-                status: 503,
-                json: async () => ({ error: 'Service unavailable' }),
-            });
-            const req = createMockReq({ body: { city: 'ForwardCity3', country: 'GR' }, query: { action: 'forward' } });
-            const res = createMockRes();
-            await geolocationHandler(req, res);
-            expect(res.status).toHaveBeenCalledWith(503);
         });
 
         it('returns 500 when the upstream call throws', async () => {
             global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
-            const req = createMockReq({ body: { city: 'ForwardCity4', country: 'GR' }, query: { action: 'forward' } });
             const res = createMockRes();
-            await geolocationHandler(req, res);
+            await geolocationHandler(place('734077'), res);
             expect(res.status).toHaveBeenCalledWith(500);
-        });
-
-        it('uses the x-forwarded-for header for the rate-limit key, not req.ip', async () => {
-            const req = createMockReq({ body: { city: 'ForwardCity5', country: 'GR' }, query: { action: 'forward' }, headers: { 'x-forwarded-for': '1.2.3.4' } });
-            const res = createMockRes();
-            await geolocationHandler(req, res);
-            expect(rateLimiter).toHaveBeenCalledWith('forward_location_attempt:1.2.3.4', 30, 60);
         });
     });
 });

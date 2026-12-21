@@ -46,7 +46,7 @@ form.addEventListener("submit", async function (e) {
             return;
         }
 
-        submitBtn.innerHTML = '<div class="status"><span class="spinner-border" role="status" aria-hidden="true"></span> ' + t('sending') + '</div>';
+        submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>' + t('sending');
         submitBtn.disabled = true;
 
         const response = await fetchWithTimeout("/api/email", {

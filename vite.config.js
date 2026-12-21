@@ -5,7 +5,8 @@ import path from 'path';
 
 export default defineConfig({
   plugins: [react(), basicSsl()],
-  base: './',
+  // Absolute, so the weather page also loads its scripts and styles when served from a deep link like /en/gr/attica/athens
+  base: '/',
   server: {
     port: 3000,
     host: true,
@@ -22,11 +23,11 @@ export default defineConfig({
     outDir: 'dist',
     rollupOptions: {
       input: {
-        main: path.resolve(__dirname, 'index.html'),
-        list: path.resolve(__dirname, 'list.html'),
-        weather: path.resolve(__dirname, 'weather.html'),
-        profile: path.resolve(__dirname, 'profile.html'),
-        reset: path.resolve(__dirname, 'reset.html')
+        main: path.resolve(import.meta.dirname, 'index.html'),
+        list: path.resolve(import.meta.dirname, 'list.html'),
+        weather: path.resolve(import.meta.dirname, 'weather.html'),
+        profile: path.resolve(import.meta.dirname, 'profile.html'),
+        reset: path.resolve(import.meta.dirname, 'reset.html')
       },
     },
   },

@@ -201,13 +201,17 @@ const ProfileEdit = ({ switchToLogout, showToast }) => {
         return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
     };
 
-    const toCsv = ({ profile, favoriteCities, shoppingList }) => {
+    const toCsv = ({ profile, favoriteCities, searchHistory = [], shoppingList }) => {
         const lines = ['sep=,'];
         lines.push('Profile', ['Email', 'First Name', 'Last Name', 'Created At'].join(','));
         lines.push([profile.email, profile.firstName, profile.lastName, profile.createdAt].map(escapeCsvField).join(','), '');
 
         lines.push('Favorite Cities', ['Name', 'Country', 'Latitude', 'Longitude'].join(','));
         favoriteCities.forEach(c => lines.push([c.name, c.country, c.latitude, c.longitude].map(escapeCsvField).join(',')));
+        lines.push('');
+
+        lines.push('Search History', ['Name', 'Region', 'Country', 'Latitude', 'Longitude', 'Searched At'].join(','));
+        searchHistory.forEach(c => lines.push([c.name, c.region, c.country, c.latitude, c.longitude, c.searchedAt].map(escapeCsvField).join(',')));
         lines.push('');
 
         lines.push('Shopping List', ['Item', 'Quantity', 'Unit', 'Category', 'Purchased'].join(','));

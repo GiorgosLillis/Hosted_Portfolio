@@ -25,11 +25,16 @@ const ExportHandler = async (req: VercelRequest, res: VercelResponse) => {
             [`export_attempt:${user.id}`, 10, 60]  // 10 requests per minute per user
         ))) return;
 
-        // Wait for all the search queries to complete and return one cities and one shopping list
-        const [favoriteCities, shoppingList] = await Promise.all([
+        // Wait for all the search queries to complete and return the cities, the search history and the shopping list
+        const [favoriteCities, searchHistory, shoppingList] = await Promise.all([
             prisma.city.findMany({
                 where: { userId: user.id },
-                select: { name: true, country: true, latitude: true, longitude: true }
+                select: { name: true, country: true, countryCode: true, region: true, latitude: true, longitude: true }
+            }),
+            prisma.searchCity.findMany({
+                where: { userId: user.id },
+                orderBy: { searchedAt: 'desc' },
+                select: { name: true, country: true, countryCode: true, region: true, latitude: true, longitude: true, searchedAt: true }
             }),
             prisma.userShoppingListItem.findMany({
                 where: { userId: user.id },
@@ -47,6 +52,7 @@ const ExportHandler = async (req: VercelRequest, res: VercelResponse) => {
                     createdAt: user.createdAt
                 },
                 favoriteCities,
+                searchHistory,
                 shoppingList
             }
         });

@@ -2,93 +2,182 @@ import i18next from '../common/i18n.js';
 import { fetchWithTimeout } from '../common/fetchWithTimeout.js';
 import { isSameLocation } from './location-match.js';
 
+// About 1 km: plenty for a forecast and a city name, keeps exact positions off the server and lets nearby visitors share one edge-cached response
+export const roundCoordinate = (value) => Math.round(Number(value) * 100) / 100;
+
 const LOCATION_CACHE_KEY = 'LocationInfo';
+const LOCATION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const WEATHER_CACHE_KEY = 'WeatherInfo';
-const CITY_CACHE_KEY = 'CityInfo';
 
-// Browser geolocation -> reverse geocoded city/country, cached in localStorage for 24 hours
-export async function getLocation() {
+function getCurrentPositionPromise() {
+  return new Promise((resolve, reject) => {
+    const options = {
+      enableHighAccuracy: false,
+      timeout: 5000,
+      maximumAge: 0
+    };
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+function getFreshCachedLocation() {
   const cachedLocation = JSON.parse(localStorage.getItem(LOCATION_CACHE_KEY));
-  const currentTime = new Date().getTime();
+  return cachedLocation && Date.now() - cachedLocation.timestamp < LOCATION_CACHE_TTL_MS ? cachedLocation : null;
+}
 
-  if (cachedLocation && currentTime - cachedLocation.timestamp < 24 * 60 * 60 * 1000) {
+export async function getLocationPermission() {
+  try {
+    return (await navigator.permissions?.query({ name: 'geolocation' })) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// The user's location decision for the whole site, 'accepted', 'declined' or none yet, so a yes or no on one page holds on the other.
+// Set by locateUser itself (a position or a browser refusal) and by the home page's Reject.
+const LOCATION_CHOICE_KEY = 'locationChoice';
+export const getLocationChoice = () => localStorage.getItem(LOCATION_CHOICE_KEY);
+export const setLocationChoice = (choice) => localStorage.setItem(LOCATION_CHOICE_KEY, choice);
+
+//Check for already given permission
+export async function canLocateWithoutPrompt() {
+  const state = (await getLocationPermission())?.state;
+  if (state === undefined) {
+    return getFreshCachedLocation() !== null; // No Permissions API: the cache is the only sign of an earlier yes
+  }
+  if (state !== 'granted') {
+    localStorage.removeItem(LOCATION_CACHE_KEY);
+  }
+  return state === 'granted';
+}
+
+// Whether a page should load the user's location without being asked: permission already given, or the user accepted before
+// on either page. A browser that didn't keep that permission then shows its own prompt.
+export async function shouldLocateOnLoad() {
+  if (await canLocateWithoutPrompt()) {
+    return true;
+  }
+  return getLocationChoice() === 'accepted' && (await getLocationPermission())?.state !== 'denied';
+}
+
+// Browser geolocation -> reverse geocoded city/country (Nominatim)
+export async function getLocation() {
+  const cachedLocation = getFreshCachedLocation();
+
+  if (cachedLocation) {
     console.log("Location info is fresh and viable, using from localStorage");
     return cachedLocation;
   }
   else {
     console.log("Location info is older than 24 hours or not found, fetching new data");
-    let locationInfo = await callLocationAPI(null);
+    let locationInfo = await locateUser();
     return locationInfo;
   }
 }
 
-// Manual city/state/country search -> coordinates, same 24 hour cache as getLocation. 
-export async function getCityLocation(city, country, state = '') {
+export const MIN_SUGGESTION_LENGTH = 3;
+export const MIN_SEARCH_LENGTH = 2; // Open-Meteo matches 2 letters as an exact name, enough for a search but not for suggestions
+const suggestionCache = new Map();
 
-  const cachedCity = JSON.parse(localStorage.getItem(CITY_CACHE_KEY));
-  const currentTime = new Date().getTime();
-  if (cachedCity && currentTime - cachedCity.timestamp < 24 * 60 * 60 * 1000 && cachedCity.city === city && cachedCity.country === country && (cachedCity.searchState || '') === state) {
-    console.log("City info is fresh and viable, using from localStorage");
-    return cachedCity;
+// Places whose name starts with the typed text, named in the site language
+export async function getCitySuggestions(query, minLength = MIN_SUGGESTION_LENGTH, language = i18next.language) {
+  const text = query.trim();
+  if (text.length < minLength) {
+    return [];
   }
-  else {
-    console.log("City info is older than 24 hours or not found, fetching new data");
-    let cityInfo = await callLocationAPI(city, country, state);
-    return cityInfo;
+  const lang = language === 'el' ? 'el' : 'en';
+  const cacheKey = `${lang}|${text.toLowerCase()}`;
+  if (suggestionCache.has(cacheKey)) {
+    return suggestionCache.get(cacheKey);
   }
 
+  const res = await fetchWithTimeout(`/api/Suggest_Location?q=${encodeURIComponent(text)}&lang=${lang}`);
+  if (!res.ok) {
+    throw new Error(i18next.t('http-error', { status: res.status }));
+  }
+  const { suggestions } = await res.json();
+  suggestionCache.set(cacheKey, suggestions);
+  return suggestions;
 }
 
-// Two modes in one function: pass a city name for forward geocoding, or nothing for
-// browser-geolocation + reverse geocoding
-async function callLocationAPI(city, country, state = '') {
+// Case and accent insensitive
+const fold = (text) => (text || '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase();
+
+export function pickTopSuggestion(suggestions, city, state, country) {
+  if (city.trim().length < MIN_SUGGESTION_LENGTH) {
+    return null;
+  }
+  return suggestions.find((place) =>
+    fold(place.name).startsWith(fold(city)) &&
+    fold(place.region).startsWith(fold(state)) &&
+    fold(place.country).startsWith(fold(country))
+  ) || null;
+}
+
+// Whether the boxes still hold exactly an accepted suggestion
+export function isSamePlaceText(place, city, state, country) {
+  const same = (a, b) => fold(a).trim() === fold(b).trim();
+  return place !== null && same(place.name, city) && same(place.region, state) && same(place.country, country);
+}
+
+export function pickSearchedCity(suggestions, city, state, country) {
+  const typedCountry = fold(country).trim();
+  return suggestions.find((place) =>
+    fold(place.name).trim() === fold(city).trim() &&
+    fold(place.region).startsWith(fold(state).trim()) &&
+    (fold(place.country).startsWith(typedCountry) || fold(place.countryCode) === typedCountry)
+  ) || null;
+}
+
+// Manual city/state/country search -> the matching suggestion, or a "not found" error
+export async function findSearchedCity(city, country = '', state = '') {
+  const suggestions = await getCitySuggestions(city, MIN_SEARCH_LENGTH);
+  const match = pickSearchedCity(suggestions, city, state, country);
+  if (!match) {
+    throw new Error(i18next.t('city-not-found-search'));
+  }
+  return match;
+}
+
+// Stored places keep their English names, so a suggestion shown in another language is looked up again by its id
+export async function getCanonicalPlace(suggestion) {
+  if (i18next.language === 'en') {
+    return suggestion;
+  }
+  const res = await fetchWithTimeout(`/api/Place_Location?id=${encodeURIComponent(suggestion.id)}`);
+  if (!res.ok) {
+    throw new Error(i18next.t('http-error', { status: res.status }));
+  }
+  return res.json();
+}
+
+// A suggestion as the rest of the page stores and shows places. If the English names can't be fetched, the shown ones are kept.
+export async function getStoredPlace(suggestion) {
+  let place = suggestion;
   try {
-    if (city) {
-      const res = await fetchWithTimeout('/api/Forward_Location', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ city, country, state }),
-      });
-      if (!res.ok) {
-        if (res.status === 404) {
-          throw new Error(i18next.t('city-not-found-search'));
-        }
-        throw new Error(i18next.t('http-error', { status: res.status }));
-      }
+    place = await getCanonicalPlace(suggestion);
+  } catch (err) {
+    console.error('Could not get the English place names, keeping the shown ones:', err);
+  }
+  return {
+    city: place.name,
+    country: place.country,
+    countryCode: place.countryCode,
+    region: place.region || '',
+    latitude: place.latitude,
+    longitude: place.longitude,
+  };
+}
 
-      const cityData = await res.json();
-      if (!cityData) {
-        throw new Error(i18next.t('city-not-found-search'));
-      }
-
-      const cityInfo = {
-        latitude: cityData.latitude,
-        longitude: cityData.longitude,
-        country: cityData.country_name,
-        countryCode: cityData.country,
-        city: cityData.city,
-        region: cityData.state || '',
-        searchState: state,
-        timestamp: new Date().getTime(),
-      };
-      localStorage.setItem(CITY_CACHE_KEY, JSON.stringify(cityInfo));
-      console.log("City data saved to localStorage");
-      return cityInfo;
-    }
-
+// Browser geolocation + reverse geocoding
+async function locateUser() {
+  try {
     const position = await getCurrentPositionPromise();
-    const lat = position.coords.latitude;
-    const lon = position.coords.longitude;
+    setLocationChoice('accepted');
+    const lat = roundCoordinate(position.coords.latitude);
+    const lon = roundCoordinate(position.coords.longitude);
 
-    const res = await fetchWithTimeout('/api/Reverse_Location', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ lat, lon }),
-    });
+    const res = await fetchWithTimeout(`/api/Reverse_Location?lat=${lat}&lon=${lon}`);
 
     if (!res.ok) {
       throw new Error(i18next.t('http-error', { status: res.status }));
@@ -114,11 +203,12 @@ async function callLocationAPI(city, country, state = '') {
     return locationInfo;
 
   } catch (err) {
-    // Geolocation errors have a .code, network/API errors don't, message each one differently
+    // Geolocation errors have a .code, network/API errors don't
     if (err.code) {
       let message;
       switch (err.code) {
         case err.PERMISSION_DENIED:
+          setLocationChoice('declined');
           message = i18next.t('geo-denied');
           break;
         case err.POSITION_UNAVAILABLE:
@@ -139,27 +229,12 @@ async function callLocationAPI(city, country, state = '') {
   }
 }
 
-function getCurrentPositionPromise() {
-  return new Promise((resolve, reject) => {
-    const options = {
-      enableHighAccuracy: true,
-      timeout: 5000,
-      maximumAge: 0
-    };
-    navigator.geolocation.getCurrentPosition(resolve, reject, options);
-  });
-}
-
-// Calls  /api/weather proxy and caches the result for an hour
+// Calls the /api/weather proxy and caches the result for an hour
 export async function fetchWeather(locationInfo) {
   try {
-    const res = await fetchWithTimeout('/api/weather', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ lat: locationInfo.latitude, lon: locationInfo.longitude }),
-    });
+    const lat = roundCoordinate(locationInfo.latitude);
+    const lon = roundCoordinate(locationInfo.longitude);
+    const res = await fetchWithTimeout(`/api/weather?lat=${lat}&lon=${lon}`);
 
     if (!res.ok) {
       throw new Error(i18next.t('http-error', { status: res.status }));

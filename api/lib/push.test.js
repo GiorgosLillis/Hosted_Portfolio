@@ -1,5 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import { isValidCronAuthorization, isAllowedPushEndpoint } from './push.js';
+import { isValidCronAuthorization, isAllowedPushEndpoint, buildNotificationText, RAIN_MENTION_MIN } from './push.js';
+
+describe('buildNotificationText rain chance', () => {
+    const forecast = { city: 'Athens', code: 61, englishCondition: 'Rain: Slight', tempMin: 9, tempMax: 18 };
+
+    it('mentions the rain chance from the threshold up, rounded', () => {
+        expect(buildNotificationText('en', { ...forecast, rainChance: RAIN_MENTION_MIN }).body)
+            .toBe(`Rain: Slight, 9° - 18°, ${RAIN_MENTION_MIN}% chance of rain`);
+        expect(buildNotificationText('el', { ...forecast, rainChance: 79.6 }).body)
+            .toBe('Βροχή: Ασθενής, 9° - 18°, πιθανότητα βροχής 80%');
+    });
+
+    it('leaves it out below the threshold or when unknown', () => {
+        for (const rainChance of [RAIN_MENTION_MIN - 1, 0, null, undefined]) {
+            expect(buildNotificationText('en', { ...forecast, rainChance }).body).toBe('Rain: Slight, 9° - 18°');
+        }
+    });
+});
 
 describe('isValidCronAuthorization', () => {
     it('accepts the exact bearer secret', () => {

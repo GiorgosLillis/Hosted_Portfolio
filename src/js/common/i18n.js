@@ -7,8 +7,13 @@ export const SUPPORTED_LANGUAGES = ['en', 'el'];
 const DEFAULT_LANGUAGE = 'en';
 const STORAGE_KEY = 'site-lang';
 
-// Saved choice first, then the browser's language, then English
+// A weather link's language (/el/gr/...) first, then the saved choice, then the browser's language, then English.
+// The link's language applies to that page only, it doesn't replace the saved choice.
 function getInitialLanguage() {
+    const linkLanguage = window.location.pathname.match(/^\/([a-z]{2})\//)?.[1];
+    if (SUPPORTED_LANGUAGES.includes(linkLanguage)) {
+        return linkLanguage;
+    }
     let saved = null;
     try {
         saved = localStorage.getItem(STORAGE_KEY);
@@ -130,8 +135,15 @@ function renderLanguageSwitcher() {
         document.body.prepend(switcher);
     }
 
+    // Lets other fixed buttons (the weather page's location button) line up next to the switcher
+    const syncSwitcherWidth = () => document.documentElement.style.setProperty('--lang-switcher-width', `${switcher.offsetWidth}px`);
+
     syncNavbarHeight();
-    window.addEventListener('load', syncNavbarHeight);
+    syncSwitcherWidth();
+    window.addEventListener('load', () => {
+        syncNavbarHeight();
+        syncSwitcherWidth();
+    });
     window.addEventListener('resize', syncNavbarHeight);
 }
 

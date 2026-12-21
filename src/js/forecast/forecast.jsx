@@ -1,30 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom/client';
-import { LoadingIndicator, ErrorMessage, setBackgroundImage, isFavorite, WarningMessage } from './functions.jsx';
+import { LoadingIndicator, ErrorMessage, setBackgroundImage, isFavorite, WarningMessage, formatPlace } from './functions.jsx';
+import { buildPlaceLink, parsePlaceLink, isLinkedPlace, findLinkedPlace } from '../weather/place-links.js';
 import CurrentWeather from './current-weather.jsx';
-import { fetchWeather, getLocation, getCachedWeather, getCityLocation } from '../weather/weather-api.js';
-import { translatePlaces } from '../weather/place-names.js';
+import { fetchWeather, getLocation, shouldLocateOnLoad, getCachedWeather, findSearchedCity, getStoredPlace, isSamePlaceText } from '../weather/weather-api.js';
+import { translatePlaces, rememberTranslation } from '../weather/place-names.js';
 import { isSameLocation } from '../weather/location-match.js';
 import { useTranslation } from 'react-i18next';
 import WeatherForecast from './daily-card.jsx';
 import ViewToggle from './view-toggle.jsx';
 import HourlyForecast from './hourly-card.jsx';
 import Header from './search.jsx';
-import { loadRecents, addRecents, clearRecents } from '../weather/recent.js';
+import LocationPrompt from './location-prompt.jsx';
+import { loadRecents, addRecents, clearRecents, fetchAccountRecents } from '../weather/recent.js';
 import { saveCityList, loadCityList } from './memory-handle.js';
 import { isPushSupported, getExistingSubscription, subscribeToWeatherAlerts, unsubscribeFromWeatherAlerts, getStoredNotifyHour, updateAlertLanguage } from '../weather/push-notifications.js';
 import { showToast } from '../common/toast.js';
 import i18next from '../common/i18n.js';
 
-// Same limits as api/database/cities.ts
 const MAX_FAVORITES = 100;
 const MAX_FAVORITE_TEXT_LENGTH = 100;
 
 const t = (key, options) => i18next.t(key, options);
 
-// Last-viewed city survives a refresh, expires after an hour like the weather cache
 const LAST_LOCATION_KEY = 'lastViewedLocation';
-const LAST_LOCATION_TTL_MS = 60 * 60 * 1000;
 
 // Top-level weather page component, owns all the state and wires the search/favorites/daily/hourly views together
 function Forecast() {
@@ -43,13 +42,90 @@ function Forecast() {
     const [searchCity, setSearchCity] = useState('');
     const [searchCountry, setSearchCountry] = useState('');
     const [searchState, setSearchState] = useState('');
+    const [acceptedSuggestion, setAcceptedSuggestion] = useState(null);
     const [isPushSubscribed, setIsPushSubscribed] = useState(false);
     const [isPushLoading, setIsPushLoading] = useState(false);
     const [notifyHour, setNotifyHour] = useState(getStoredNotifyHour());
     const [recent, setRecent] = useState(loadRecents);
     const { i18n } = useTranslation();
 
-    // The daily notification is written in the site's language, so a subscribed browser updates it when the language changes
+    // Weather for the browser's current geolocation
+    const initializeWeather = async () => {
+        try {
+            setError(null);
+            setWarning(null);
+            setLoading(true);
+
+            let location;
+            location = await getLocation();
+            if (!location) {
+                throw new Error(t('fc-err-location'));
+            }
+
+            let weatherData;
+            const cachedWeather = getCachedWeather(location);
+            if (cachedWeather !== null) {
+                weatherData = cachedWeather;
+            }
+            else {
+                weatherData = await fetchWeather(location);
+            }
+            if (!weatherData) {
+                throw new Error(t('fc-err-fetch'));
+            }
+            setLocationInfo({ ...location, fromGps: true });
+            setWeatherData(weatherData);
+            setLastUpdate(new Date(weatherData.time));
+            localStorage.setItem(LAST_LOCATION_KEY, JSON.stringify({ ...location, fromGps: true, timestamp: Date.now() }));
+
+        } catch (err) {
+            console.error("Weather initialization failed:", err);
+            if (weatherData) {
+                setWarning(err.message || t('fc-err-fetch-failed'));
+            } else {
+                setError(err.message || t('fc-err-fetch-failed'));
+            }
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    // The location button is the only way to the user's own location; the browser asks for permission itself
+    const handleUseLocation = () => {
+        setOpenPanel(null);
+        initializeWeather();
+    };
+
+    // The language switcher and the location button would sit over the open search fields
+    useEffect(() => {
+        document.body.classList.toggle('search-open', openPanel === 'search');
+    }, [openPanel]);
+
+    useEffect(() => {
+        if (weatherData?.current?.img) {
+            setBackgroundImage(weatherData.current.img);
+        } else {
+            console.warn("weatherData.current.img is undefined. Not setting background image.");
+        }
+    }, [weatherData?.current?.img]);
+
+    // Reflects whatever this browser is actually subscribed to, not just a localStorage flag
+    useEffect(() => {
+        if (!isPushSupported()) {
+            return;
+        }
+        let cancelled = false;
+        getExistingSubscription().then((subscription) => {
+            if (!cancelled) {
+                setIsPushSubscribed(subscription !== null);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+
     const previousLanguage = useRef(i18n.language);
     useEffect(() => {
         if (previousLanguage.current === i18n.language) {
@@ -61,10 +137,29 @@ function Forecast() {
         }
     }, [i18n.language]);
 
-    // Stored names stay canonical, the translations for what is on screen are fetched on the side (the current city first)
-    useEffect(() => {
-        translatePlaces([locationInfo, ...recent, ...favorites]);
-    }, [locationInfo?.latitude, locationInfo?.longitude, recent, favorites, i18n.language]);
+    const handleTogglePush = async () => {
+        if (!isPushSupported()) {
+            showToast(t('push-unsupported'), 'danger');
+            return;
+        }
+
+        setIsPushLoading(true);
+        try {
+            if (isPushSubscribed) {
+                await unsubscribeFromWeatherAlerts();
+                setIsPushSubscribed(false);
+                showToast(t('fc-alerts-off'), 'success');
+            } else {
+                await subscribeToWeatherAlerts(locationInfo, notifyHour);
+                setIsPushSubscribed(true);
+                showToast(t('fc-alerts-on'), 'success');
+            }
+        } catch (err) {
+            showToast(err.message || t('toast-something-wrong'), 'danger');
+        } finally {
+            setIsPushLoading(false);
+        }
+    };
 
     // Load saved favorite cities on first render (server if logged in, localStorage otherwise)
     useEffect(() => {
@@ -75,46 +170,158 @@ function Forecast() {
         initializeFavorites();
     }, []);
 
-    // Reflects whatever this browser is actually subscribed to, not just a localStorage flag
+    // Listens for the custom "saveFavorites" event 
     useEffect(() => {
-        if (!isPushSupported()) {
+        const handleSave = () => saveCityList(favorites);
+
+        document.addEventListener('saveFavorites', handleSave);
+
+        return () => {
+            document.removeEventListener('saveFavorites', handleSave);
+        };
+    }, [favorites]);
+
+    const handleSelectFavorite = (fav) => {
+        setOpenPanel(null);
+        fetchWeatherDataForCity(fav);
+    };
+
+    // Same as un-starring the current city
+    const handleRemoveFavorite = (fav) => {
+        setFavorites(prev => prev.filter(item => item !== fav));
+    };
+
+    const handleSaveFavorites = () => {
+        document.dispatchEvent(new CustomEvent('saveFavorites'));
+    };
+
+    const handleSelectRecent = (rec) => {
+        setOpenPanel(null);
+        fetchWeatherDataForCity(rec);
+    };
+
+    const togglePanel = (panel) => {
+        setOpenPanel(prev => prev === panel ? null : panel);
+    };
+
+    // The address bar shows the shareable link of the place on screen, in the current language.
+    // The user's own location keeps the plain page address, so reloading finds where they are now.
+    useEffect(() => {
+        if (!locationInfo) {
             return;
         }
-        let cancelled = false;
-        getExistingSubscription().then((subscription) => {
-            if (!cancelled) {
-                setIsPushSubscribed(!!subscription);
+        const path = (!locationInfo.fromGps && buildPlaceLink(locationInfo, i18n.language)) || '/weather.html';
+        if (window.location.pathname !== path) {
+            window.history.replaceState(null, '', path);
+        }
+    }, [locationInfo, i18n.language]);
+
+    // The phone's or computer's share menu where there is one, otherwise the link is copied
+    const handleShare = async () => {
+        const path = buildPlaceLink(locationInfo, i18n.language);
+        if (!path) {
+            showToast(t('fc-share-unavailable'), 'danger');
+            return;
+        }
+        const url = new URL(path, window.location.origin).href;
+        if (navigator.share) {
+            try {
+                await navigator.share({ title: t('fc-share-title', { place: formatPlace(locationInfo) }), url });
+            } catch (err) {
+                if (err.name !== 'AbortError') {
+                    console.error('Sharing failed:', err);
+                }
+            }
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(url);
+            showToast(t('fc-link-copied'), 'success');
+        } catch {
+            showToast(t('fc-share-unavailable'), 'danger');
+        }
+    };
+
+    // Stored names stay canonical, the translations for what is on screen are fetched on the side (the current city first)
+    useEffect(() => {
+        translatePlaces([locationInfo, ...recent, ...favorites]);
+    }, [locationInfo?.latitude, locationInfo?.longitude, recent, favorites, i18n.language]);
+
+    // Logged in, the account's search history replaces the cached copy shown on first render
+    useEffect(() => {
+        fetchAccountRecents().then((list) => {
+            if (list) {
+                setRecent(list);
             }
         });
-        return () => {
-            cancelled = true;
-        };
     }, []);
 
-    // On load, restore whichever city was last viewed
+
+    // Opens the place a shared link names, or says on the start screen that it wasn't found
+    const openLinkedPlace = async (link) => {
+        try {
+            const place = await findLinkedPlace(link);
+            if (!place) {
+                throw new Error(t('fc-link-not-found'));
+            }
+            // Passed as a stored place (English names + coordinates), so its English names aren't remembered as translations
+            await fetchWeatherDataForCity({
+                name: place.name,
+                country: place.country,
+                countryCode: place.countryCode,
+                region: place.region,
+                latitude: place.latitude,
+                longitude: place.longitude,
+            });
+        } catch (err) {
+            console.error('Opening the linked place failed:', err);
+            setError(err.message);
+            setLoading(false);
+        }
+    };
+
+    // On load: the place a shared link names, otherwise whichever city was last viewed
     useEffect(() => {
         const savedLocation = JSON.parse(localStorage.getItem(LAST_LOCATION_KEY));
-        const isFresh = savedLocation && (Date.now() - savedLocation.timestamp < LAST_LOCATION_TTL_MS);
-        if (isFresh) {
+        const showSavedLocation = () => fetchWeatherDataForCity({
+            name: savedLocation.city,
+            country: savedLocation.country,
+            countryCode: savedLocation.countryCode,
+            region: savedLocation.region,
+            latitude: savedLocation.latitude,
+            longitude: savedLocation.longitude,
+        });
+
+        const link = parsePlaceLink(window.location.pathname);
+        if (link) {
+            if (savedLocation && !savedLocation.fromGps && isLinkedPlace(savedLocation, link)) {
+                showSavedLocation();
+            } else {
+                openLinkedPlace(link);
+            }
+            return;
+        }
+
+        // A searched city comes back however old, for users with no location permission
+        // The user's own location goes through the permission check below, so revoking it is respected.
+        if (savedLocation && !savedLocation.fromGps) {
             console.log("Restoring last viewed location from localStorage");
-            fetchWeatherDataForCity({
-                name: savedLocation.city,
-                country: savedLocation.country,
-                region: savedLocation.region,
-                latitude: savedLocation.latitude,
-                longitude: savedLocation.longitude,
-            });
+            showSavedLocation();
         } else {
             if (savedLocation) {
                 localStorage.removeItem(LAST_LOCATION_KEY);
             }
-            console.log("No fresh last viewed location saved, initializing weather for current location");
-            initializeWeather();
+            shouldLocateOnLoad().then((locate) => {
+                if (locate) {
+                    initializeWeather();
+                } else {
+                    setLoading(false);
+                }
+            });
         }
     }, []);
 
-    // Weather for a searched/favorited city
-    const fetchWeatherDataForCity = async ({ name, country, state, region, latitude, longitude }) => {
+    const fetchWeatherDataForCity = async ({ name, country, countryCode, state, region, latitude, longitude, suggestion }) => {
         try {
             setError(null);
             setWarning(null);
@@ -125,12 +332,15 @@ function Forecast() {
                 location = {
                     city: name,
                     country: country,
+                    countryCode: countryCode,
                     region: region,
                     latitude: latitude,
                     longitude: longitude,
                 };
             } else {
-                location = await getCityLocation(name, country, state);
+                const place = suggestion || await findSearchedCity(name, country, state);
+                location = await getStoredPlace(place);
+                rememberTranslation(location, { city: place.name, country: place.country, region: place.region });
             }
 
             if (!location) {
@@ -165,69 +375,9 @@ function Forecast() {
         }
     };
 
-    // Weather for the browser's current geolocation
-    const initializeWeather = async () => {
-        try {
-            setError(null);
-            setWarning(null);
-            setLoading(true);
-
-            let location;
-            location = await getLocation();
-            if (!location) {
-                throw new Error(t('fc-err-location'));
-            }
-
-            let weatherData;
-            const cachedWeather = getCachedWeather();
-            if (cachedWeather !== null) {
-                weatherData = cachedWeather;
-            }
-            else {
-                weatherData = await fetchWeather(location);
-            }
-            if (!weatherData) {
-                throw new Error(t('fc-err-fetch'));
-            }
-            setLocationInfo(location);
-            setWeatherData(weatherData);
-            setLastUpdate(new Date(weatherData.time));
-            localStorage.setItem(LAST_LOCATION_KEY, JSON.stringify({ ...location, timestamp: Date.now() }));
-
-        } catch (err) {
-            console.error("Weather initialization failed:", err);
-            if (weatherData) {
-                setWarning(err.message || t('fc-err-fetch-failed'));
-            } else {
-                setError(err.message || t('fc-err-fetch-failed'));
-            }
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        if (weatherData?.current?.img) {
-            setBackgroundImage(weatherData.current.img);
-        } else {
-            console.warn("weatherData.current.img is undefined. Not setting background image.");
-        }
-    }, [weatherData?.current?.img]);
-
-    // Listens for the custom "saveFavorites" event 
-    useEffect(() => {
-        const handleSave = () => saveCityList(favorites);
-
-        document.addEventListener('saveFavorites', handleSave);
-
-        return () => {
-            document.removeEventListener('saveFavorites', handleSave);
-        };
-    }, [favorites]);
 
     // Clicking a day in the daily forecast switches to the hourly view for just that day
     const handleDayClick = (day) => {
-        // Full calendar date, not just day-of-month to avoid false matches across a month boundary
         const selectedDate = new Date(day.date);
         const hourlyForSelectedDay = weatherData.hourly.filter(hour => {
             const hourDate = new Date(hour.timestamp);
@@ -240,75 +390,31 @@ function Forecast() {
         setViewMode('hourly');
     };
 
-    const handleSelectFavorite = (fav) => {
+
+    // Shared by both the search icon and pressing Enter in the search inputs. Without a city there is nothing to search for, so nothing happens.
+    const handleSearch = (city, country, state = '') => {
+        if (city.trim() === '') {
+            return;
+        }
         setOpenPanel(null);
-        fetchWeatherDataForCity(fav);
-    };
-
-    // Same as un-starring the current city, but for any entry of the list, and like it only synced on the next save (which replaces the stored list)
-    const handleRemoveFavorite = (fav) => {
-        setFavorites(prev => prev.filter(item => item !== fav));
-    };
-
-    const handleSaveFavorites = () => {
-        document.dispatchEvent(new CustomEvent('saveFavorites'));
-    };
-
-    const handleSelectRecent = (rec) => {
-        setOpenPanel(null);
-        fetchWeatherDataForCity(rec);
-    };
-
-    const togglePanel = (panel) => {
-        setOpenPanel(prev => prev === panel ? null : panel);
-    };
-
-    // Shared by both the search icon and pressing Enter in the search inputs, so empty fields behave the same either way
-    const handleSearch = async (city, country, state = '') => {
-        setOpenPanel(null);
-        if (city === '' && country === '') {
-            await initializeWeather();
-            setWarning({ key: 'fc-warn-empty-fields' });
-        } else if (city === '') {
-            await initializeWeather();
-            setWarning({ key: 'fc-warn-empty-city' });
+        if (isSamePlaceText(acceptedSuggestion, city, state, country)) {
+            fetchWeatherDataForCity({ suggestion: acceptedSuggestion });
         } else {
             fetchWeatherDataForCity({ name: city, country: country, state: state });
         }
     };
 
-    // Clicking the search icon either opens the panel, or submits whatever was typed
+    // Clicking the search icon opens the panel, submits whatever was typed, or closes the panel when no city was typed
     const handleSearchIconClick = () => {
-        if (openPanel === 'search') {
+        if (openPanel === 'search' && searchCity.trim() === '') {
+            setOpenPanel(null);
+        } else if (openPanel === 'search') {
             handleSearch(searchCity, searchCountry, searchState);
         } else {
             setOpenPanel('search');
         }
     };
 
-    const handleTogglePush = async () => {
-        if (!isPushSupported()) {
-            showToast(t('push-unsupported'), 'danger');
-            return;
-        }
-
-        setIsPushLoading(true);
-        try {
-            if (isPushSubscribed) {
-                await unsubscribeFromWeatherAlerts();
-                setIsPushSubscribed(false);
-                showToast(t('fc-alerts-off'), 'success');
-            } else {
-                await subscribeToWeatherAlerts(locationInfo, notifyHour);
-                setIsPushSubscribed(true);
-                showToast(t('fc-alerts-on'), 'success');
-            }
-        } catch (err) {
-            showToast(err.message || t('toast-something-wrong'), 'danger');
-        } finally {
-            setIsPushLoading(false);
-        }
-    };
 
     // Re-subscribes with the new hour: same endpoint, so the server just updates the existing row
     const handleChangeNotifyHour = async (newHour) => {
@@ -332,42 +438,66 @@ function Forecast() {
         return <LoadingIndicator />;
     }
 
+    const header = (
+        <Header
+            onSearch={handleSearch}
+            onAcceptSuggestion={setAcceptedSuggestion}
+            onToggleFavorites={() => togglePanel('favorites')}
+            onToggleSearch={handleSearchIconClick}
+            isSearchOpen={openPanel === 'search'}
+            isFavoritesOpen={openPanel === 'favorites'}
+            favorites={favorites}
+            onSelectFavorite={handleSelectFavorite}
+            onRemoveFavorite={handleRemoveFavorite}
+            onSaveFavorites={handleSaveFavorites}
+            searchCity={searchCity}
+            onSearchCityChange={(value) => {
+                setSearchCity(value);
+                setSearchState('');
+            }}
+            searchState={searchState}
+            onSearchStateChange={setSearchState}
+            searchCountry={searchCountry}
+            onSearchCountryChange={setSearchCountry}
+            isPushSubscribed={isPushSubscribed}
+            isPushLoading={isPushLoading}
+            onTogglePush={handleTogglePush}
+            notifyHour={notifyHour}
+            onChangeNotifyHour={handleChangeNotifyHour}
+            recent={recent}
+            isRecentOpen={openPanel === 'recent'}
+            onToggleRecent={() => togglePanel('recent')}
+            onSelectRecent={handleSelectRecent}
+            onClearRecent={() => setRecent(clearRecents())}
+        />
+    );
+
+    const locationButton = (
+        <button type="button" className="location-button" onClick={handleUseLocation} aria-label={t('fc-my-location')}>
+            <i className="bi bi-geo-alt-fill" aria-hidden="true"></i>
+            <span className="d-none d-sm-inline ms-1">{t('fc-my-location')}</span>
+        </button>
+    );
+
+    // Nothing to show yet: the start screen, which also shows why a location or search failed
+    if (!weatherData) {
+        return (
+            <>
+                {header}
+                {locationButton}
+                <LocationPrompt error={error} onSearch={() => setOpenPanel('search')} />
+            </>
+        );
+    }
+
     if (error) {
         return <ErrorMessage error={error} />;
     }
 
     return (
         <>
-            <Header
-                onSearch={handleSearch}
-                onToggleFavorites={() => togglePanel('favorites')}
-                onToggleSearch={handleSearchIconClick}
-                isSearchOpen={openPanel === 'search'}
-                isFavoritesOpen={openPanel === 'favorites'}
-                favorites={favorites}
-                onSelectFavorite={handleSelectFavorite}
-                onRemoveFavorite={handleRemoveFavorite}
-                onSaveFavorites={handleSaveFavorites}
-                searchCity={searchCity}
-                onSearchCityChange={(value) => {
-                    setSearchCity(value);
-                    setSearchState('');
-                }}
-                searchCountry={searchCountry}
-                onSearchCountryChange={setSearchCountry}
-                searchState={searchState}
-                onSearchStateChange={setSearchState}
-                isPushSubscribed={isPushSubscribed}
-                isPushLoading={isPushLoading}
-                onTogglePush={handleTogglePush}
-                notifyHour={notifyHour}
-                onChangeNotifyHour={handleChangeNotifyHour}
-                recent={recent}
-                isRecentOpen={openPanel === 'recent'}
-                onToggleRecent={() => togglePanel('recent')}
-                onSelectRecent={handleSelectRecent}
-                onClearRecent={() => setRecent(clearRecents())}
-            />
+            {header}
+            {locationButton}
 
             <div id="main-content">
                 <CurrentWeather
@@ -390,12 +520,13 @@ function Forecast() {
                             showToast(t('fc-favs-name-invalid'), 'danger');
                             return;
                         }
-                        const updatedFavorites = [...favorites, { name: locationInfo?.city, country: locationInfo?.country, region: locationInfo?.region || undefined, latitude: locationInfo?.latitude, longitude: locationInfo?.longitude }];
+                        const updatedFavorites = [...favorites, { name: locationInfo?.city, country: locationInfo?.country, countryCode: locationInfo?.countryCode, region: locationInfo?.region || undefined, latitude: locationInfo?.latitude, longitude: locationInfo?.longitude }];
                         setFavorites(updatedFavorites);
                     }}
                     removeFromFavorites={() => {
                         setFavorites(favorites.filter(fav => !isSameLocation(fav, locationInfo)));
                     }}
+                    onShare={handleShare}
                 />
                 <div className="flex-grow-1 d-flex flex-column justify-content-end mt-3 mt-lg-4 pt-5">
                     <ViewToggle viewMode={viewMode} setViewMode={setViewMode} />

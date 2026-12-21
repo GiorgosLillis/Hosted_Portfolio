@@ -3,7 +3,7 @@ import { buildNotificationText, pickNotificationLang, isAllowedPushEndpoint, isV
 import { recaptchaMiddleware } from '../lib/recaptcha.js';
 import { prisma } from '../lib/prisma.js';
 import { Redis } from '@upstash/redis';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 const redis = Redis.fromEnv();
@@ -20,8 +20,9 @@ interface WeatherCondition {
     nightImg: string;
 }
 
-const PathtoImg = 'assets/weather-images/'
-const PathtoIcons = 'assets/weather-icons/';
+// Absolute: the weather page is also served from deep links (/en/gr/attica/athens), where relative paths would point inside them
+const PathtoImg = '/assets/weather-images/';
+const PathtoIcons = '/assets/weather-icons/';
 const weatherCodeMapping: Record<number, WeatherCondition> = {
     0: { condition: 'Clear sky', dayIcon: PathtoIcons + 'clear-day.svg', nightIcon: PathtoIcons + 'clear-night.svg', dayImg: PathtoImg + 'clear-day.jpg', nightImg: PathtoImg + 'clear-night.jpg' },
     1: { condition: 'Mainly clear', dayIcon: PathtoIcons + 'partly-cloudy-day.svg', nightIcon: PathtoIcons + 'partly-cloudy-night.svg', dayImg: PathtoImg + 'clouds-day.jpg', nightImg: PathtoImg + 'clouds-night.jpg' },
@@ -113,7 +114,7 @@ async function weatherInfo(req: VercelRequest, res: VercelResponse) {
         console.error('Redis read failed for weather cache, fetching fresh:', error);
     }
 
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${roundedLat}&longitude=${roundedLon}&hourly=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,uv_index,apparent_temperature,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=7&timezone=auto`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${roundedLat}&longitude=${roundedLon}&hourly=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,uv_index,apparent_temperature,is_day,precipitation_probability,precipitation&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum&forecast_days=12&timezone=auto`;
     const airQualityUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${roundedLat}&longitude=${roundedLon}&hourly=pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,ozone,sulphur_dioxide&timezone=auto`;
 
     try {
@@ -159,7 +160,7 @@ async function weatherInfo(req: VercelRequest, res: VercelResponse) {
 
             return {
                 timestamp,
-                time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
                 day: new Date(timestamp).toLocaleDateString(),
                 temp: weatherData.hourly.temperature_2m[index],
                 apparentTemperature: weatherData.hourly.apparent_temperature[index],
@@ -167,6 +168,8 @@ async function weatherInfo(req: VercelRequest, res: VercelResponse) {
                 windDirection: weatherData.hourly.wind_direction_10m[index],
                 windSpeed: weatherData.hourly.wind_speed_10m[index],
                 uvIndex: weatherData.hourly.uv_index[index],
+                precipitationProbability: weatherData.hourly.precipitation_probability?.[index] ?? null,
+                precipitation: weatherData.hourly.precipitation?.[index] ?? null,
                 isDay: isDay,
                 condition: condition.condition,
                 code,
@@ -197,7 +200,9 @@ async function weatherInfo(req: VercelRequest, res: VercelResponse) {
                 tempMax: weatherData.daily.temperature_2m_max[index],
                 tempMin: weatherData.daily.temperature_2m_min[index],
                 sunrise: weatherData.daily.sunrise[index],
-                sunset: weatherData.daily.sunset[index]
+                sunset: weatherData.daily.sunset[index],
+                precipitationProbability: weatherData.daily.precipitation_probability_max?.[index] ?? null,
+                precipitationSum: weatherData.daily.precipitation_sum?.[index] ?? null,
             }
         });
 
@@ -279,8 +284,9 @@ async function subscribe(req: VercelRequest, res: VercelResponse) {
         return sendStatus(res, 400, 'subscription-keys', 'Push subscription is missing encryption keys.');
     }
 
-    const lat = parseFloat(latitude);
-    const lon = parseFloat(longitude);
+    // Stored at about 1 km, the same precision the forecast uses, never an exact position
+    const lat = Math.round(parseFloat(latitude) * 100) / 100;
+    const lon = Math.round(parseFloat(longitude) * 100) / 100;
     if (!isValidLatitude(lat)) {
         return sendStatus(res, 400, 'invalid-latitude', 'Invalid latitude. Must be a number between -90 and 90.');
     }
@@ -415,7 +421,7 @@ async function notify(req: VercelRequest, res: VercelResponse) {
                 return;
             }
 
-            const url = `https://api.open-meteo.com/v1/forecast?latitude=${sub.latitude}&longitude=${sub.longitude}&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto`;
+            const url = `https://api.open-meteo.com/v1/forecast?latitude=${sub.latitude}&longitude=${sub.longitude}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&timezone=auto`;
             const response = await fetchWithTimeout(url);
             if (!response.ok) {
                 throw new Error(`Failed to fetch forecast: ${response.status}`);
@@ -432,6 +438,7 @@ async function notify(req: VercelRequest, res: VercelResponse) {
                 englishCondition: tomorrowWeather?.condition,
                 tempMin: Math.round(tomorrowMin),
                 tempMax: Math.round(tomorrowMax),
+                rainChance: data.daily.precipitation_probability_max?.[1],
             });
 
             const formatPath = (path?: string) => (path ? (path.startsWith('/') ? path : `/${path}`) : '');

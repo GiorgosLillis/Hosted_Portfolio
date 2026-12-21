@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { conditionLabel } from '../common/i18n.js';
 
 // Top hero section of the weather page: location, temperature, condition, favorite star
-const CurrentWeather = memo(({ locationInfo, weatherData, lastUpdate, warning, error, Unit, setUnit, isFavorite, addToFavorites, removeFromFavorites }) => {
+const CurrentWeather = memo(({ locationInfo, weatherData, lastUpdate, warning, error, Unit, setUnit, isFavorite, addToFavorites, removeFromFavorites, onShare }) => {
     const { t } = useTranslation();
     usePlaceNames();
     const condition = conditionLabel(weatherData.current.code, weatherData.current.condition);
@@ -29,6 +29,9 @@ const CurrentWeather = memo(({ locationInfo, weatherData, lastUpdate, warning, e
                     <h1 className="fs-2 my-0 text-center" id="locationInfo"> {formatPlace(locationInfo)} </h1>
                     <button onClick={handleFavoriteClick} className="btn btn-link" style={{ textDecoration: 'none' }} aria-label={isFavorite ? t('fc-fav-remove') : t('fc-fav-add')}>
                         <i className={`bi ${isFavorite ? 'bi-star-fill' : 'bi-star'}`} aria-hidden="true" style={{ fontSize: '1.5rem', color: isFavorite ? 'gold' : 'white' }}></i>
+                    </button>
+                    <button onClick={onShare} className="btn btn-link px-1" style={{ textDecoration: 'none' }} aria-label={t('fc-share-aria')}>
+                        <i className="bi bi-share" aria-hidden="true" style={{ fontSize: '1.4rem', color: 'white' }}></i>
                     </button>
                 </div>
                 <div className="fs-2 my-2 row d-flex align-items-center justify-content-center col-12 col-lg-9 col-xl-6 gx-0">

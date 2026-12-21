@@ -10,9 +10,6 @@ datasource db {
   provider = "postgresql"
 }
 
-// ------------------------------------------------------------------
-// --- 1. CORE AUTHENTICATION ---
-// ------------------------------------------------------------------
 model User {
   id            Int      @id @default(autoincrement())
   email         String   @unique
@@ -32,18 +29,17 @@ model User {
   
   // Relations: Direct links to the two user lists
   cities         City[]
+  searchCity     SearchCity[]
   shoppingList   UserShoppingListItem[]
 
   @@map("users")
 }
 
-// ------------------------------------------------------------------
-// --- 2. CITY LOOKUP TABLE (Stores City Details) ---
-// ------------------------------------------------------------------
 model City {
   id            Int      @id @default(autoincrement())
   name          String
   country       String
+  countryCode   String? @map("country_code") // ISO 3166-1 alpha-2, used in the place's shareable link
   region        String? // State or region (English), tells same-named places apart
   latitude      Decimal // Stores the coordinate value
   longitude     Decimal // Stores the coordinate value
@@ -54,13 +50,30 @@ model City {
 
   // A saved place is identified by its coordinates, so two different places with the same name can both be saved
   @@unique([userId, latitude, longitude])
-  
+
   @@map("cities")
 }
 
-// ------------------------------------------------------------------
-// --- 3. JUNCTION TABLES (The User's Lists) ---
-// ------------------------------------------------------------------
+// The account's recent searches, newest first, only the last few are kept
+model SearchCity {
+  id            Int      @id @default(autoincrement())
+  name          String
+  country       String
+  countryCode   String? @map("country_code") // ISO 3166-1 alpha-2, used in the place's shareable link
+  region        String? // State or region (English), tells same-named places apart
+  latitude      Decimal // Stores the coordinate value
+  longitude     Decimal // Stores the coordinate value
+  searchedAt    DateTime @default(now()) @map("searched_at")
+
+  // Relation to User
+  userId        Int
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // A saved place is identified by its coordinates, so two different places with the same name can both be saved
+  @@unique([userId, latitude, longitude])
+
+  @@map("searched_cities")
+}
 
 // B. Shopping List
 model UserShoppingListItem {
@@ -81,10 +94,6 @@ model UserShoppingListItem {
   @@unique([userId, name])
 }
 
-// ------------------------------------------------------------------
-// --- 4. Push Subscription Info ---
-// ------------------------------------------------------------------
-
 model PushSubscription {
   id         Int      @id @default(autoincrement())
   endpoint   String   @unique
@@ -98,3 +107,4 @@ model PushSubscription {
   lang       String   @default("en") // language of the notification text, follows the site language
   createdAt  DateTime @default(now())
 }
+

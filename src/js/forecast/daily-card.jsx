@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import '../../css/card.css'
-import { formatters, useScrollEffect } from './functions';
+import { formatters, useScrollEffect, useVisibleCards, RainChance } from './functions';
 import { useIntersectionObserver } from './useIntersectionObserver';
 import { useTranslation } from 'react-i18next';
 import { conditionLabel } from '../common/i18n.js';
@@ -10,7 +10,8 @@ const DailyForecastCard = memo(({ day, onClick, Unit, isVisible }) => {
     const [ref, isIntersecting] = useIntersectionObserver({ threshold: 0.1 });
     const { t } = useTranslation();
 
-    if (!day || !day.date || !day.tempMax || !day.tempMin) {
+    // == null, not falsy: 0° is a real temperature
+    if (!day || !day.date || day.tempMax == null || day.tempMin == null) {
         return <div className="p-4">{t('fc-no-daily')}</div>;
     }
     // Format the date as "DD//MM"
@@ -34,6 +35,7 @@ const DailyForecastCard = memo(({ day, onClick, Unit, isVisible }) => {
                         <p className="card-text mb-0">{formatters.temperature(day.tempMin, Unit)}</p>
                         <p className="card-text mb-0">{formatters.temperature(day.tempMax, Unit)}</p>
                     </div>
+                    <RainChance value={day.precipitationProbability} />
                 </div>
             </div>
         </button>
@@ -41,18 +43,25 @@ const DailyForecastCard = memo(({ day, onClick, Unit, isVisible }) => {
     );
 });
 
-// Horizontally scrollable 4-day-at-a-time carousel, navigable by arrow buttons, swipe, or scroll
-export function WeatherForecast({ dailyForecast, onDayClick, Unit }) {
+// The empty case is decided here, so every hook of the carousel runs on every render, in the same order
+export function WeatherForecast(props) {
     const { t } = useTranslation();
-    if (!dailyForecast || dailyForecast.length === 0) {
+    if (!props.dailyForecast || props.dailyForecast.length === 0) {
         return <div className="p-4">{t('fc-no-daily-forecast')}</div>;
     }
+    return <DailyCarousel {...props} />;
+}
 
+// Horizontally scrollable carousel of 4 days at a time (6 on wide screens), navigable by arrow buttons, swipe, or scroll
+function DailyCarousel({ dailyForecast, onDayClick, Unit }) {
+    const { t } = useTranslation();
+    const visibleCards = useVisibleCards();
     const scrollRef = useScrollEffect();
-    let visibleCards = 4;
-    // Show up to 4 days starting from a given index (default 0)
     const [startIndex, setStartIndex] = React.useState(0);
     const [touchStartX, setTouchStartX] = React.useState(0);
+    // Growing the window from 4 to 6 cards could leave empty slots at the end, so the start is pulled back
+    const firstShown = Math.min(startIndex, Math.max(0, dailyForecast.length - visibleCards));
+    const cardWidth = 100 / visibleCards;
 
     // Swipe left/right on mobile moves the carousel one day at a time
     const handleTouchStart = (e) => {
@@ -64,10 +73,10 @@ export function WeatherForecast({ dailyForecast, onDayClick, Unit }) {
         const swipeDistance = touchStartX - touchEndX;
         const swipeThreshold = 50; // Minimum distance for a recognized swipe
 
-        if (swipeDistance > swipeThreshold && startIndex + visibleCards < dailyForecast.length) {
-            setStartIndex(startIndex + 1);
-        } else if (swipeDistance < -swipeThreshold && startIndex > 0) {
-            setStartIndex(startIndex - 1);
+        if (swipeDistance > swipeThreshold && firstShown + visibleCards < dailyForecast.length) {
+            setStartIndex(firstShown + 1);
+        } else if (swipeDistance < -swipeThreshold && firstShown > 0) {
+            setStartIndex(firstShown - 1);
         }
     };
 
@@ -85,8 +94,8 @@ export function WeatherForecast({ dailyForecast, onDayClick, Unit }) {
                 <div className='col-1 col-lg-2 d-none d-md-flex justify-content-end'>
                     <button
                         className="btn btn-link p-0 text-white col-4 nav-button"
-                        disabled={startIndex == 0}
-                        onClick={() => setStartIndex(startIndex - 1)}
+                        disabled={firstShown === 0}
+                        onClick={() => setStartIndex(firstShown - 1)}
                         aria-label={t('fc-prev-hours')}>
                         <i className="bi bi-caret-left-fill" aria-hidden="true"
                             style={{ fontSize: '30px', textShadow: '2px 2px 4px rgba(0,0,0,0.5)' }}>
@@ -104,16 +113,16 @@ export function WeatherForecast({ dailyForecast, onDayClick, Unit }) {
                         style={{
                             display: 'flex',
                             transition: 'transform 0.3s ease-in-out',
-                            transform: `translateX(-${startIndex * 25}%)`,
+                            transform: `translateX(-${firstShown * cardWidth}%)`,
                         }}
                     >
                         {dailyForecast.map((day, index) => (
-                            <div key={index} style={{ flex: '0 0 25%', padding: '0 15px' }}>
+                            <div key={index} style={{ flex: `0 0 ${cardWidth}%`, padding: '0 15px' }}>
                                 <DailyForecastCard
                                     day={day}
                                     onClick={() => onDayClick(day)}
                                     Unit={Unit}
-                                    isVisible={index >= startIndex && index < startIndex + visibleCards}
+                                    isVisible={index >= firstShown && index < firstShown + visibleCards}
                                 />
                             </div>
                         ))}
@@ -122,8 +131,8 @@ export function WeatherForecast({ dailyForecast, onDayClick, Unit }) {
                 <div className='col-1 col-lg-2 d-none d-md-flex justify-content-start'>
                     <button
                         className="btn btn-link p-0 text-white col-4 nav-button"
-                        disabled={startIndex + visibleCards >= dailyForecast.length}
-                        onClick={() => setStartIndex(startIndex + 1)}
+                        disabled={firstShown + visibleCards >= dailyForecast.length}
+                        onClick={() => setStartIndex(firstShown + 1)}
                         aria-label={t('fc-next-hours')}>
                         <i className="bi bi-caret-right-fill" aria-hidden="true"
                             style={{ fontSize: '30px', textShadow: '2px 2px 4px rgba(0,0,0,0.5)' }}>

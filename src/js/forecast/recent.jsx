@@ -9,7 +9,7 @@ const Recent = ({ recent, onSelectRecent, onClear, onClose }) => {
     usePlaceNames();
 
     const formatSearchedAt = (timestamp) => timestamp
-        ? new Date(timestamp).toLocaleString(i18n.language, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+        ? new Date(timestamp).toLocaleString(i18n.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
         : '';
 
     // Moves focus into the panel the moment it opens and lets Escape close it

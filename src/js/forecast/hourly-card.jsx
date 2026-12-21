@@ -2,9 +2,10 @@ import { useState, useEffect, useRef, memo, React } from 'react';
 import '../../css/card.css'
 import {
     formatters, getUvIndexWarning, getHumidityWaring, getWindSpeedWarning, getWindDirection, getPM10Warning, getPM2_5Warning,
-    getCarbonMonoxideWarning, getNitrogenDioxideWarning, getOzoneWarning, getSulphurDioxideWarning, useScrollEffect
+    getCarbonMonoxideWarning, getNitrogenDioxideWarning, getOzoneWarning, getSulphurDioxideWarning, useScrollEffect, useVisibleCards, RainChance
 } from './functions';
 import { useIntersectionObserver } from './useIntersectionObserver';
+import DayChart from './day-chart.jsx';
 import { useTranslation } from 'react-i18next';
 import { conditionLabel } from '../common/i18n.js';
 
@@ -45,8 +46,14 @@ const HourDetails = ({ hour, onClose, Unit }) => {
                     <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-condition', { value: conditionLabel(hour.code, hour.condition) })}</p></li>
                     <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-humidity', { value: hour.humidity })}</p>{getHumidityWaring(hour.humidity)}</li>
                     <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-wind-direction', { value: getWindDirection(hour.windDirection) })}</p></li>
-                    <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-wind-speed', { value: hour.windSpeed })}</p>{getWindSpeedWarning(hour.windSpeed)}</li>
+                    <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-wind-speed', { value: formatters.windSpeed(hour.windSpeed, Unit) })}</p>{getWindSpeedWarning(hour.windSpeed)}</li>
                     <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-uv', { value: hour.uvIndex })}</p>{getUvIndexWarning(hour.uvIndex)}</li>
+                    {hour.precipitationProbability != null && (
+                        <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-rain-chance', { value: Math.round(hour.precipitationProbability) })}</p></li>
+                    )}
+                    {hour.precipitation != null && (
+                        <li className={ItemPropWeather}><p className={ItemMargin}>{t('fc-precipitation', { value: hour.precipitation })}</p></li>
+                    )}
                 </ul>
                 <h4 className="my-3">{t('fc-details-air')}</h4>
                 <ul className="list-unstyled d-flex flex-row flex-wrap justify-content-start align-items-start">
@@ -71,10 +78,11 @@ const HourDetails = ({ hour, onClose, Unit }) => {
 // Individual hourly forecast card component
 const HourlyForecastCard = memo(({ hour, onClick, Unit, isVisible }) => {
     const { t } = useTranslation();
-    if (!hour || !hour.time || !hour.temp || !hour.icon) {
+    const [ref, isIntersecting] = useIntersectionObserver({ threshold: 0.1 });
+    // == null, not falsy: 0° is a real temperature
+    if (!hour || !hour.time || hour.temp == null || !hour.icon) {
         return <div className="p-4">{t('fc-no-hourly')}</div>;
     }
-    const [ref, isIntersecting] = useIntersectionObserver({ threshold: 0.1 });
 
     return (
         <button type="button" ref={ref} tabIndex={isVisible ? 0 : -1} aria-hidden={!isVisible} className={`card-button-reset d-flex justify-content-center align-items-center card-fade-in ${isIntersecting ? 'is-visible' : ''}`} onClick={onClick} aria-label={t('fc-hourly-aria')}>
@@ -87,20 +95,28 @@ const HourlyForecastCard = memo(({ hour, onClick, Unit, isVisible }) => {
                         className="weather-icon my-2"
                     />
                     <p className="card-text mb-0">{formatters.temperature(hour.temp, Unit)}</p>
+                    <RainChance value={hour.precipitationProbability} />
                 </div>
             </div>
         </button>
     );
 });
 
-export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsOpen, closeDetails }) {
+// The empty case is decided here, so every hook of the carousel runs on every render, in the same order
+export function HourlyForecast(props) {
     const { t } = useTranslation();
-    if (!hourlyForecast || hourlyForecast.length === 0) {
+    if (!props.hourlyForecast || props.hourlyForecast.length === 0) {
         return <div className="p-4">{t('fc-no-hourly-forecast')}</div>;
     }
+    return <HourlyCarousel {...props} />;
+}
 
+function HourlyCarousel({ hourlyForecast, Unit, dailyForecast, onDetailsOpen, closeDetails }) {
+    const { t } = useTranslation();
+    const visibleCards = useVisibleCards();
+    const cardWidth = 100 / visibleCards;
     const [selectedHour, setSelectedHour] = useState(null);
-    const scrollRef = useScrollEffect(!!selectedHour);
+    const scrollRef = useScrollEffect(selectedHour !== null);
     const lastClickedCardRef = useRef(null);
 
     const handleHourClick = (hour, event) => {
@@ -121,8 +137,6 @@ export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsO
         lastClickedCardRef.current?.focus();
     };
 
-    const visibleCards = 4;
-
     // Pick the card of the hour next to current time for any day selected
     const [startIndex, setStartIndex] = useState(() => {
         const now = new Date();
@@ -139,10 +153,10 @@ export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsO
         return initialIndex === -1 ? hourlyForecast.length : initialIndex;
     });
 
-    // Snaps forward to the next multiple of 4 so the carousel always aligns on a 4-hour boundary
+    // Snaps forward to the next multiple of the card count, so the carousel aligns on a 4 (or 6) hour boundary
     const handleNextHours = () => {
         let i = startIndex + 1;
-        while (i % 4 !== 0 && i < hourlyForecast.length) {
+        while (i % visibleCards !== 0 && i < hourlyForecast.length) {
             i++;
         }
         const maxStart = Math.max(0, hourlyForecast.length - visibleCards);
@@ -151,7 +165,7 @@ export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsO
 
     const handlePreviousHours = () => {
         let i = startIndex - 1;
-        while (i > 0 && i % 4 !== 0) {
+        while (i > 0 && i % visibleCards !== 0) {
             i--;
         }
         setStartIndex(i);
@@ -192,6 +206,13 @@ export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsO
 
     const formattedDate = `${currentDayDate.getDate()}/${currentDayDate.getMonth() + 1}/${currentDayDate.getFullYear()}`;
 
+    // The chart covers the day of the first card on screen, the cards' hours are highlighted on it
+    const isCurrentDay = (hour) => new Date(hour.timestamp).toDateString() === currentDayDate.toDateString();
+    const dayStart = hourlyForecast.findIndex(isCurrentDay);
+    const dayHours = hourlyForecast.filter(isCurrentDay);
+    const highlightFrom = startIndex - dayStart;
+    const highlightTo = Math.min(highlightFrom + visibleCards, dayHours.length);
+
     let sunrise = null;
     let sunset = null;
 
@@ -206,6 +227,11 @@ export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsO
             {sunrise && sunset && (
                 <h3 className='mx-auto mb-2' id='day-duration'>{t('fc-sun', { sunrise, sunset })}</h3>
             )}
+            <div className="row justify-content-center mx-0 mt-2">
+                <div className="col-12 col-md-10 col-lg-8 col-xl-6">
+                    <DayChart hours={dayHours} Unit={Unit} highlightFrom={highlightFrom} highlightTo={highlightTo} />
+                </div>
+            </div>
             <section ref={scrollRef} className="row d-flex flex-row justify-content-center align-items-center daily-row my-3 mx-0">
                 <div className='col-1 col-lg-2 d-none d-md-flex justify-content-end'>
                     <button
@@ -229,11 +255,11 @@ export function HourlyForecast({ hourlyForecast, Unit, dailyForecast, onDetailsO
                         style={{
                             display: 'flex',
                             transition: 'transform 0.3s ease-in-out',
-                            transform: `translateX(-${startIndex * 25}%)`,
+                            transform: `translateX(-${startIndex * cardWidth}%)`,
                         }}
                     >
                         {hourlyForecast.map((hour, index) => (
-                            <div key={index} style={{ flex: '0 0 25%', padding: '0 15px' }}>
+                            <div key={index} style={{ flex: `0 0 ${cardWidth}%`, padding: '0 15px' }}>
                                 <HourlyForecastCard
                                     hour={hour}
                                     onClick={(event) => handleHourClick(hour, event)}

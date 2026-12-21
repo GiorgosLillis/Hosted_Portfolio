@@ -41,6 +41,95 @@
     max-height: 50px;
 }
 
+.rain-chance i{
+    color: #9ec5fe;
+}
+
+.day-chart{
+    padding: 1.5rem 1.25rem 0.5rem;
+    border-radius: 12px;
+    background-color: rgba(20, 30, 45, 0.35);
+    backdrop-filter: blur(8px);
+    color: aliceblue;
+}
+
+.day-chart-plot{
+    position: relative;
+    height: 130px;
+}
+
+.day-chart-plot svg{
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+
+.day-chart-line{
+    fill: none;
+    stroke: #ffd166;
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+    /* The drawing is stretched to the box, this keeps the line the same thickness */
+    vector-effect: non-scaling-stroke;
+}
+
+.day-chart-rain{
+    fill: rgba(158, 197, 254, 0.55);
+}
+
+.day-chart-window{
+    fill: rgba(255, 255, 255, 0.12);
+}
+
+.day-chart-label{
+    position: absolute;
+    transform: translate(-50%, -140%);
+    font-size: 0.85rem;
+    white-space: nowrap;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+.day-chart-label.is-low{
+    transform: translate(-50%, 40%);
+}
+
+.day-chart-axis{
+    position: relative;
+    height: 1.25rem;
+    font-size: 0.8rem;
+    opacity: 0.85;
+}
+
+.day-chart-axis span{
+    position: absolute;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+.day-chart-legend{
+    font-size: 0.8rem;
+    opacity: 0.85;
+}
+
+.swatch-line, .swatch-rain{
+    display: inline-block;
+    vertical-align: middle;
+}
+
+.swatch-line{
+    width: 14px;
+    height: 3px;
+    background-color: #ffd166;
+}
+
+.swatch-rain{
+    width: 8px;
+    height: 10px;
+    background-color: rgba(158, 197, 254, 0.8);
+}
+
 .weather-icon-small{
     width: 25px;
     height: 25px;
@@ -91,6 +180,7 @@
 
     .hour-details {
         pointer-events: auto; /* Re-enable pointer events for the details content */
+        overflow-y: auto; /* Full-height panel: a long favorites or history list scrolls instead of running off-screen */
         padding-right: 0;
         width: 100%;
         font-size: 22px;

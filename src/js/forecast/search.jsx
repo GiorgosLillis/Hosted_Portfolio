@@ -1,26 +1,106 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Favorites from './favorite.jsx';
 import Recent from './recent.jsx';
 import { useTranslation } from 'react-i18next';
 import { syncNavbarHeight } from '../common/i18n.js';
+import { getCitySuggestions, pickTopSuggestion, MIN_SUGGESTION_LENGTH } from '../weather/weather-api.js';
 
 const buildHourOptions = (language) => Array.from({ length: 24 }, (_, hour) => ({
     value: hour,
     label: new Date(2000, 0, 1, hour).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
 }));
 
-// City, optional state/region and country search inputs, submits on Enter
-const Search = ({ city, onCityChange, state, onStateChange, country, onCountryChange, onSearch, onClose }) => {
+// Touch screens have no Tab key and their keyboards suggest words already, so the grey suggestions are desktop only
+const suggestionsEnabled = () => !window.matchMedia?.('(pointer: coarse)').matches;
+
+// An input with the rest of a suggestion drawn after the typed text in grey. Clicking the grey part accepts it too.
+const GhostInput = ({ inputRef, id, value, ghost, onChange, onKeyDown, onAccept, label, maxLength }) => (
+    <div className="ghost-field">
+        <input
+            ref={inputRef}
+            type="text"
+            className="form-control fs-5"
+            id={id}
+            value={value}
+            placeholder={ghost ? '' : label}
+            aria-label={label}
+            maxLength={maxLength}
+            autoComplete="off"
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={onKeyDown}
+        />
+        {ghost && (
+            <div className="ghost-text fs-5" aria-hidden="true">
+                <span className="ghost-typed">{value}</span>
+                <span
+                    className="ghost-rest"
+                    // mousedown instead of click, so the input keeps focus
+                    onMouseDown={(e) => {
+                        e.preventDefault();
+                        onAccept();
+                    }}
+                >{ghost}</span>
+            </div>
+        )}
+    </div>
+);
+
+// City, optional state/region and country search inputs, submits on Enter.
+// The best match for what is typed shows as grey text in all three, Tab (or → at the end of the text) fills them in.
+const Search = ({ city, onCityChange, state, onStateChange, country, onCountryChange, onSearch, onAcceptSuggestion, onClose }) => {
     const cityInputRef = useRef(null);
+    const lookupTimer = useRef(null);
+    const latestQuery = useRef('');
+    const [suggestions, setSuggestions] = useState([]);
     const { t } = useTranslation();
 
-    // Moves focus into the panel the moment it opens 
+    const topMatch = pickTopSuggestion(suggestions, city, state, country);
+    const cityGhost = topMatch ? topMatch.name.slice(city.length) : '';
+    const stateGhost = topMatch ? topMatch.region.slice(state.length) : '';
+    const countryGhost = topMatch ? topMatch.country.slice(country.length) : '';
+    const hasGhost = cityGhost !== '' || stateGhost !== '' || countryGhost !== '';
+
+    // Moves focus into the panel the moment it opens
     useEffect(() => {
         cityInputRef.current?.focus();
+        return () => clearTimeout(lookupTimer.current);
     }, []);
 
+    // Looks up once typing pauses, and drops an answer that arrives after the text has changed
+    const handleCityChange = (value) => {
+        onCityChange(value);
+        clearTimeout(lookupTimer.current);
+        latestQuery.current = value;
+        if (!suggestionsEnabled() || value.trim().length < MIN_SUGGESTION_LENGTH) {
+            setSuggestions([]);
+            return;
+        }
+        lookupTimer.current = setTimeout(async () => {
+            try {
+                const found = await getCitySuggestions(value);
+                if (latestQuery.current === value) {
+                    setSuggestions(found);
+                }
+            } catch (err) {
+                console.error('City suggestions failed:', err);
+            }
+        }, 300);
+    };
+
+    const acceptSuggestion = () => {
+        onCityChange(topMatch.name);
+        onStateChange(topMatch.region);
+        onCountryChange(topMatch.country);
+        onAcceptSuggestion(topMatch);
+    };
+
     const handleKeyDown = (event) => {
-        if (event.key === 'Enter') {
+        const { selectionStart, selectionEnd, value } = event.target;
+        const caretAtEnd = selectionStart === value.length && selectionEnd === value.length;
+        if (hasGhost && ((event.key === 'Tab' && !event.shiftKey) || (event.key === 'ArrowRight' && caretAtEnd))) {
+            event.preventDefault();
+            acceptSuggestion();
+        } else if (event.key === 'Enter') {
             onSearch(city, country, state);
         } else if (event.key === 'Escape') {
             onClose();
@@ -32,38 +112,39 @@ const Search = ({ city, onCityChange, state, onStateChange, country, onCountryCh
             id="search-section"
             className="search-section-visible d-flex justify-content-end"
         >
-            <input
-                ref={cityInputRef}
-                type="text"
-                className="form-control fs-5"
-                placeholder={t('fc-enter-city')}
-                aria-label={t('fc-enter-city')}
+            <GhostInput
+                inputRef={cityInputRef}
+                id="city-input"
+                label={t('fc-enter-city')}
                 value={city}
-                onChange={(e) => onCityChange(e.target.value)}
-                id='city-input'
+                ghost={cityGhost}
+                onChange={handleCityChange}
                 onKeyDown={handleKeyDown}
+                onAccept={acceptSuggestion}
             />
-            <input
-                type="text"
-                className="form-control fs-5"
-                placeholder={t('fc-enter-state')}
-                aria-label={t('fc-enter-state')}
+            <GhostInput
+                id="state-input"
+                label={t('fc-enter-state')}
                 value={state}
-                id='state-input'
+                ghost={stateGhost}
                 maxLength={100}
-                onChange={(e) => onStateChange(e.target.value)}
+                onChange={onStateChange}
                 onKeyDown={handleKeyDown}
+                onAccept={acceptSuggestion}
             />
-            <input
-                type="text"
-                className="form-control fs-5"
-                placeholder={t('fc-enter-country')}
-                aria-label={t('fc-enter-country')}
+            <GhostInput
+                id="country-input"
+                label={t('fc-enter-country')}
                 value={country}
-                id='country-input'
-                onChange={(e) => onCountryChange(e.target.value)}
+                ghost={countryGhost}
+                onChange={onCountryChange}
                 onKeyDown={handleKeyDown}
+                onAccept={acceptSuggestion}
             />
+            {/* The grey text is hidden from screen readers, this announces the same suggestion */}
+            <span className="visually-hidden" aria-live="polite">
+                {hasGhost ? t('fc-suggestion-hint', { place: [topMatch.name, topMatch.region, topMatch.country].filter(Boolean).join(', ') }) : ''}
+            </span>
         </section>
     );
 };
@@ -71,6 +152,7 @@ const Search = ({ city, onCityChange, state, onStateChange, country, onCountryCh
 // Top nav bar for the weather page, also owns which panel (search/favorites) is open
 const Header = ({
     onSearch,
+    onAcceptSuggestion,
     onToggleFavorites,
     onToggleSearch,
     isSearchOpen,
@@ -188,12 +270,12 @@ const Header = ({
                         </li>
 
                         <li className="nav-item mx-2 mx-md-3">
-                            <a className="icon-button nav-button" href="./profile.html" aria-label={t('fc-profile-aria')} target="_blank" rel="noopener noreferrer">
+                            <a className="icon-button nav-button" href="/profile.html" aria-label={t('fc-profile-aria')} target="_blank" rel="noopener noreferrer">
                                 <i className="bi bi-person-fill" aria-hidden="true"></i>
                             </a>
                         </li>
                         <li className="nav-item mx-2 mx-md-3">
-                            <a className="icon-button nav-button" href="./index.html" aria-label={t('home-aria')}>
+                            <a className="icon-button nav-button" href="/index.html" aria-label={t('home-aria')}>
                                 <i className="bi bi-house-door-fill" aria-hidden="true"></i>
                             </a>
                         </li>
@@ -209,6 +291,7 @@ const Header = ({
                     country={searchCountry}
                     onCountryChange={onSearchCountryChange}
                     onSearch={handleSearchFromPanel}
+                    onAcceptSuggestion={onAcceptSuggestion}
                     onClose={onToggleSearch}
                 />
             )}

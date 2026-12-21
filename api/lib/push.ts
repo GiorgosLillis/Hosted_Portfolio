@@ -82,6 +82,7 @@ const TEXT = {
     title: (city: string) => `Tomorrow's weather in ${city}`,
     area: 'your area',
     unknown: 'Unknown conditions',
+    rain: (chance: number) => `${chance}% chance of rain`,
     view: 'Open Forecast',
     dismiss: 'Dismiss',
   },
@@ -89,6 +90,7 @@ const TEXT = {
     title: (city: string) => `Πρόγνωση για αύριο: ${city}`,
     area: 'Η περιοχή σας',
     unknown: 'Άγνωστες συνθήκες',
+    rain: (chance: number) => `πιθανότητα βροχής ${chance}%`,
     view: 'Άνοιγμα πρόγνωσης',
     dismiss: 'Απόρριψη',
   },
@@ -100,7 +102,11 @@ interface ForecastForNotification {
   englishCondition?: string;
   tempMin: number;
   tempMax: number;
+  rainChance?: number | null;
 }
+
+// Below this the rain chance is left out, a "10% chance of rain" line is noise
+export const RAIN_MENTION_MIN = 30;
 
 // Title, body and button labels in the subscription's language
 export function buildNotificationText(lang: NotificationLang, forecast: ForecastForNotification) {
@@ -109,12 +115,15 @@ export function buildNotificationText(lang: NotificationLang, forecast: Forecast
     ? (forecast.code !== undefined && GREEK_CONDITIONS[forecast.code]) || text.unknown
     : forecast.englishCondition || text.unknown;
   const cityName = forecast.city || text.area;
+  const rain = forecast.rainChance != null && forecast.rainChance >= RAIN_MENTION_MIN
+    ? `, ${text.rain(Math.round(forecast.rainChance))}`
+    : '';
 
   return {
     cityName,
     condition,
     title: text.title(cityName),
-    body: `${condition}, ${forecast.tempMin}° - ${forecast.tempMax}°`,
+    body: `${condition}, ${forecast.tempMin}° - ${forecast.tempMax}°${rain}`,
     actions: [
       { action: 'view-forecast', title: text.view },
       { action: 'dismiss', title: text.dismiss },

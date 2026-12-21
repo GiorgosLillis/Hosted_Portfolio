@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import jwt from 'jsonwebtoken';
-import { parse, serialize } from 'cookie';
+import { parseCookie, stringifySetCookie } from 'cookie';
 import { Redis } from '@upstash/redis';
 import { getClientIp, sendStatus, enforceRateLimits, handleApiError, setCorsHeaders, fetchWithTimeout } from './http.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
@@ -26,7 +26,7 @@ export async function checkToken(req: VercelRequest): Promise<SessionUser> {
         throw new Error('JWT_SECRET is not configured on the server');
     }
 
-    const cookies = parse(req.headers.cookie || '');
+    const cookies = parseCookie(req.headers.cookie || '');
     const token = cookies.token;
 
     if (!token) {
@@ -89,13 +89,17 @@ const COOKIE_OPTIONS = {
 
 // Sets the real JWT (httpOnly, never readable by JS) plus a plain flag cookie the frontend can check
 export function setAuthCookies(res: VercelResponse, token: string) {
-    const tokenCookie = serialize('token', token, {
+    const tokenCookie = stringifySetCookie({
+        name: 'token',
+        value: token,
         ...COOKIE_OPTIONS,
         httpOnly: true,
         maxAge: 60 * 60 * 24 * 7, // 1 week
     });
 
-    const sessionActiveCookie = serialize('session-active', 'true', {
+    const sessionActiveCookie = stringifySetCookie({
+        name: 'session-active',
+        value: 'true',
         ...COOKIE_OPTIONS,
         maxAge: 60 * 60 * 24 * 7, // 1 week
     });
@@ -105,13 +109,17 @@ export function setAuthCookies(res: VercelResponse, token: string) {
 
 // Logout, wipes both cookies by setting them to expire immediately
 export function clearAuthCookies(res: VercelResponse) {
-    const tokenCookie = serialize('token', '', {
+    const tokenCookie = stringifySetCookie({
+        name: 'token',
+        value: '',
         ...COOKIE_OPTIONS,
         httpOnly: true,
         expires: new Date(0),
     });
 
-    const sessionActiveCookie = serialize('session-active', '', {
+    const sessionActiveCookie = stringifySetCookie({
+        name: 'session-active',
+        value: '',
         ...COOKIE_OPTIONS,
         expires: new Date(0),
     });

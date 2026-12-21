@@ -4,7 +4,8 @@ import { fetchWithTimeout } from '../common/fetchWithTimeout.js';
 // Stored cities (recents, favorites, location caches) always keep their one canonical name. Translations live here, keyed by
 // coordinates, and are only applied when drawing the screen, so switching language never rewrites stored data.
 const NAMES_KEY = 'placeNames';
-const REQUEST_GAP_MS = 1100; // Nominatim allows about one request per second
+const REQUEST_GAP_MS = 1100; // about 55 a minute, leaving room for typing under the suggestion endpoint's 120 per minute
+const MAX_MATCH_DISTANCE_KM = 20; // a located place's coordinates are where the user stood, which can be a few km from the town's point
 export const PLACE_NAMES_EVENT = 'placenames-updated';
 
 const toNumber = (value) => (value === null || value === undefined || value === '' ? NaN : Number(value));
@@ -43,19 +44,27 @@ export function localName(place) {
     return translated ? { ...translated, region: place.region ? translated.region || place.region : undefined } : canonical;
 }
 
+// Rough distance, plenty to tell same-named places apart
+function distanceKm(a, b) {
+    const latKm = (Number(a.latitude) - Number(b.latitude)) * 111;
+    const lonKm = (Number(a.longitude) - Number(b.longitude)) * 111 * Math.cos(Number(a.latitude) * Math.PI / 180);
+    return Math.hypot(latKm, lonKm);
+}
+
+// Searches the stored name in the wanted language (Open-Meteo) and keeps the result closest to the stored coordinates,
+// since many places share a name. Nothing close enough means no translation, and the stored names keep showing.
 async function lookUp(place, lang) {
     try {
-        const res = await fetchWithTimeout('/api/Forward_Location', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            // The stored region keeps the lookup on the right place when several share the name
-            body: JSON.stringify({ city: place.city ?? place.name, country: place.country, ...(place.region && { state: place.region }), lang }),
-        });
+        const res = await fetchWithTimeout(`/api/Suggest_Location?q=${encodeURIComponent(place.city ?? place.name)}&lang=${lang}`);
         if (!res.ok) {
             return null;
         }
-        const data = await res.json();
-        return data && data.city ? { city: data.city, country: data.country_name || place.country, region: data.state || '' } : null;
+        const { suggestions = [] } = await res.json();
+        const nearest = suggestions
+            .map((suggestion) => ({ suggestion, distance: distanceKm(place, suggestion) }))
+            .filter(({ distance }) => distance <= MAX_MATCH_DISTANCE_KM)
+            .sort((a, b) => a.distance - b.distance)[0]?.suggestion;
+        return nearest ? { city: nearest.name, country: nearest.country, region: nearest.region || '' } : null;
     } catch (error) {
         console.error('Could not translate the place names:', error);
         return null;
@@ -76,6 +85,19 @@ export async function translateNow(place) {
         saveNames(all);
         window.dispatchEvent(new CustomEvent(PLACE_NAMES_EVENT));
     }
+}
+
+// Saves names already known in the active language (e.g. from a city suggestion), so no lookup is needed for them
+export function rememberTranslation(place, translated) {
+    const lang = i18next.language;
+    if (lang === 'en' || !hasCoordinates(place) || !translated?.city) {
+        return;
+    }
+    const all = loadNames();
+    const key = placeKey(place);
+    all[key] = { ...all[key], [lang]: { city: translated.city, country: translated.country, region: translated.region || '' } };
+    saveNames(all);
+    window.dispatchEvent(new CustomEvent(PLACE_NAMES_EVENT));
 }
 
 let queue = Promise.resolve();

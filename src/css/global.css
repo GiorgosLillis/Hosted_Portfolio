@@ -23,6 +23,8 @@ body{
     --bs-primary: #060642;
     --bs-primary-light: #200242;
     --bs-secondary-light: #fcbd1dd8;
+    --bs-secondary-lighter: #f2c04a; 
+    --bs-on-secondary-lighter: #060642;
     --bs-effect: 	#75B6FF;
     --bs-effect-secondary: #060642;
     --bs-text: azure; 
@@ -35,6 +37,8 @@ body{
     --bs-primary: #0d0d0d;
     --bs-primary-light: #20202083;
     --bs-secondary-light: #00b64c8c;
+    --bs-secondary-lighter: #0c9e49;
+    --bs-on-secondary-lighter: #0d0d0d;
     --bs-effect: #0adf63;
     --bs-effect-secondary: #222222;
     --bs-text: #babbbb;
@@ -47,12 +51,29 @@ body{
     --bs-primary: #f0ffff;
     --bs-primary-light: white;
     --bs-secondary-light: #d6c8c8;
+    --bs-secondary-lighter: #f7f3f3;
+    --bs-on-secondary-lighter: #740B20;
     --bs-effect: red;
     --bs-effect-secondary: #f0ffff;
     --bs-text: #740B20;
     --bs-text-secondary: black;
     --image: url('/backgrounds/graph-paper-white.jpg');
   }
+
+.btn.btn-lighten,
+.btn.btn-lighten:disabled{
+  background-color: var(--bs-secondary);
+  border-color: var(--bs-secondary);
+  color: var(--bs-text);
+}
+
+.btn.btn-lighten:hover,
+.btn.btn-lighten:focus-visible,
+.btn.btn-lighten:active{
+  background-color: var(--bs-secondary-lighter);
+  border-color: var(--bs-secondary-lighter);
+  color: var(--bs-on-secondary-lighter);
+}
 
 .text-button {
   background: none;

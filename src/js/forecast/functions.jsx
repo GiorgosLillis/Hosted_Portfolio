@@ -21,6 +21,23 @@ export const usePlaceNames = () => {
     }, []);
 };
 
+// Wide desktop screens fit 6 forecast cards, below this each card would be too narrow for two temperatures side by side
+const WIDE_CAROUSEL_QUERY = '(min-width: 1800px)';
+
+export const useVisibleCards = () => {
+    const [wide, setWide] = useState(() => window.matchMedia?.(WIDE_CAROUSEL_QUERY).matches === true);
+
+    useEffect(() => {
+        const query = window.matchMedia?.(WIDE_CAROUSEL_QUERY);
+        if (!query) return;
+        const update = (event) => setWide(event.matches);
+        query.addEventListener('change', update);
+        return () => query.removeEventListener('change', update);
+    }, []);
+
+    return wide ? 6 : 4;
+};
+
 // Parallax-style effect, shifts an element horizontally as the page scrolls
 export const useScrollEffect = (disabled) => {
     const ref = useRef(null);
@@ -55,7 +72,25 @@ export const formatters = {
         const fahrenheit = (temp * 9 / 5) + 32;
         return `${fahrenheit.toFixed(1)}°F`;
     },
-    time: (timestamp) => new Date(timestamp).toLocaleTimeString(i18next.language, { hour: '2-digit', minute: '2-digit' }),
+    // Open-Meteo sends km/h, Fahrenheit users get mph
+    windSpeed: (kmh, unit) => (unit === 'celsius'
+        ? i18next.t('fc-speed-kmh', { value: kmh })
+        : i18next.t('fc-speed-mph', { value: (kmh * 0.621371).toFixed(1) })),
+    time: (timestamp) => new Date(timestamp).toLocaleTimeString(i18next.language, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+};
+
+// Droplet + percentage for the forecast cards. Nothing for weather cached before precipitation was fetched.
+export const RainChance = ({ value }) => {
+    if (value == null) {
+        return null;
+    }
+    return (
+        <p className="card-text rain-chance mb-0 mt-1">
+            <i className="bi bi-droplet-fill me-1" aria-hidden="true"></i>
+            <span className="visually-hidden">{i18next.t('fc-rain-chance-label')} </span>
+            {Math.round(value)}%
+        </p>
+    );
 };
 
 export const setBackgroundImage = (imageUrl) => {

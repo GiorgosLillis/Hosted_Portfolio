@@ -1,3 +1,9 @@
+import AOS from 'aos';
+import 'aos/dist/aos.css';
+// Registers the data-bs-toggle="collapse" handler the navbar relies on
+import 'bootstrap/js/dist/collapse';
+import { setTheme, getSavedTheme, getSystemPreferredTheme } from './theme.js';
+
 // Scroll-in animations for the home page
 AOS.init({
   startEvent: 'DOMContentLoaded',
@@ -9,13 +15,6 @@ AOS.init({
 });
 
 
-// Swaps the theme class and remembers the choice
-export function setTheme(theme) {
-  document.body.classList.remove('theme-default', 'theme-light', 'theme-dark');
-  document.body.classList.add(`theme-${theme}`);
-  localStorage.setItem('site-theme', theme);
-}
-
 // Theme buttons carry data-theme instead of an inline onclick, which the Content-Security-Policy blocks
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-theme]');
@@ -24,17 +23,7 @@ document.addEventListener('click', (event) => {
   }
 });
 
-// Falls back to the OS-level light/dark preference if the user never picked a theme themselves
-function getSystemPreferredTheme() {
-  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-    return 'light';
-  }
-  return 'default';
-}
-
-const savedTheme = localStorage.getItem('site-theme');
+const savedTheme = getSavedTheme();
 if (savedTheme) {
   setTheme(savedTheme);
 } else {
@@ -45,7 +34,7 @@ if (savedTheme) {
 
 // Only react to OS theme changes if the user hasn't explicitly set one themselves
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
-  if (!localStorage.getItem('site-theme')) {
+  if (!getSavedTheme()) {
     if (e.matches) {
       setTheme('dark');
     } else {
@@ -63,13 +52,11 @@ if (current_date && current_time) {
   let options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
   current_date.innerHTML = date.toLocaleDateString('en-GB', options);
 
-  let time = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  current_time.innerHTML = time;
-  setInterval(() => {
-    let date = new Date();
-    let time = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    current_time.innerHTML = time;
-  }, 1000);
+  const showTime = () => {
+    current_time.innerHTML = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  };
+  showTime();
+  setInterval(showTime, 1000);
 }
 
 

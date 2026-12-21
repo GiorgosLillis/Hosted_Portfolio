@@ -6,17 +6,17 @@ export const nameRegex = /^[\p{L}\p{M}'-]{1,50}$/u;
 export const itemNameRegex = /^[\p{L}\p{M}\p{N} .,'’&()/%+!?-]+$/u;
 
 export function isValidEmail(email) {
-    return !!email && emailRegex.test(email);
+    return typeof email === 'string' && emailRegex.test(email);
 }
 
 export function isValidPassword(password) {
-    return !!password && passwordRegex.test(password);
+    return typeof password === 'string' && passwordRegex.test(password);
 }
 
 export function isValidName(name) {
-    return !!name && nameRegex.test(name);
+    return typeof name === 'string' && nameRegex.test(name);
 }
 
 export function hasOnlyAllowedItemCharacters(item) {
-    return !!item && itemNameRegex.test(item);
+    return typeof item === 'string' && itemNameRegex.test(item);
 }

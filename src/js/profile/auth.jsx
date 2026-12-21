@@ -48,10 +48,11 @@ export const AuthProvider = ({ children }) => {
                 setUser(null);
                 localStorage.removeItem('accountShoppingList');
                 localStorage.removeItem('accountFavoriteLocations');
+                localStorage.removeItem('accountRecentCities');
             });
     };
 
-    const isAuthenticated = !!user;
+    const isAuthenticated = typeof user?.id === 'number' && typeof user?.email === 'string';
 
     return (
         <AuthContext.Provider value={{ user, isAuthenticated, login, logout, isLoading }}>

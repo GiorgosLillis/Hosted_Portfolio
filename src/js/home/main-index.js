@@ -1,5 +1,5 @@
 // main-index.js - Refactored to use new API functions
-import { getLocation, fetchWeather, getCachedWeather } from '../weather/weather-api.js';
+import { getLocation, shouldLocateOnLoad, getLocationPermission, fetchWeather, getCachedWeather, getLocationChoice, setLocationChoice } from '../weather/weather-api.js';
 import { localName, translatePlaces, PLACE_NAMES_EVENT } from '../weather/place-names.js';
 import i18next, { conditionLabel } from '../common/i18n.js';
 
@@ -8,6 +8,7 @@ export const location = document.getElementById('location');
 
 
 let loaded = null;
+let askingForLocation = false;
 
 function createElement(tag, className, text) {
     const el = document.createElement(tag);
@@ -30,14 +31,44 @@ function buildCurrentWeather(temperature, condition, icon, time) {
     current.append(img, createElement('span', 'mx-3', condition), createElement('span', 'ms-3', `${temperature}°C`));
 
     const updated = createElement('div', 'col-12 col-md-6 py-1');
-    const timeText = new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timeText = new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     updated.append(createElement('span', '', i18next.t('last-update', { time: timeText })));
 
     fragment.append(current, updated);
     return fragment;
 }
 
+// Rejected or blocked: the home page simply has no weather widget
+function hideWidget() {
+    askingForLocation = false;
+    loaded = null;
+    location.classList.add('d-none');
+    current_weather.classList.add('d-none');
+}
+
+function renderLocationPrompt() {
+    location.textContent = i18next.t('home-location-prompt');
+    const accept = createElement('button', 'btn btn-lighten location-choice border border-2 border-white', i18next.t('location-accept'));
+    accept.type = 'button';
+    accept.addEventListener('click', loadWeather);
+    const reject = createElement('button', 'btn location-choice btn-danger border border-2 border-danger', i18next.t('location-reject'));
+    reject.type = 'button';
+    reject.addEventListener('click', () => {
+        setLocationChoice('declined');
+        hideWidget();
+    });
+    // Side by side, stacked on phones at the same width
+    const buttons = createElement('div', 'd-flex flex-column flex-sm-row align-items-stretch justify-content-center gap-3');
+    buttons.append(accept, reject);
+    current_weather.replaceChildren(buttons);
+}
+
 function render() {
+    current_weather.classList.toggle('location-ask', askingForLocation);
+    if (askingForLocation) {
+        renderLocationPrompt();
+        return;
+    }
     if (!loaded) {
         return;
     }
@@ -56,7 +87,11 @@ function render() {
 }
 
 // Small weather teaser shown on the home page, uses the same API client as the full weather page
-async function init() {
+async function loadWeather() {
+    askingForLocation = false;
+    current_weather.classList.remove('location-ask');
+    location.textContent = i18next.t('get-location');
+    current_weather.replaceChildren(createElement('span', '', i18next.t('loading')));
     try {
         const locationInfo = await getLocation();
         let weatherInfo = getCachedWeather(locationInfo);
@@ -72,14 +107,31 @@ async function init() {
         translatePlaces([locationInfo]);
     } catch (err) {
         console.error("An error occurred during initialization:", err);
+        // Blocking it in the browser's own prompt counts as "Reject" (locateUser has already saved that)
+        if (err.message === i18next.t('geo-denied')) {
+            hideWidget();
+            return;
+        }
         current_weather.textContent = err.message;
-    } finally {
-        location.removeAttribute('data-i18n');
-        current_weather.removeAttribute('data-i18n-html');
     }
 }
 
-// Shows the translated text right away, the place name follows once its translation is known
+// Asks only while the user hasn't decided on either page: an earlier yes loads the weather, an earlier no drops the widget
+async function init() {
+    // From here on this script owns both texts, the page-wide translator must not overwrite them
+    location.removeAttribute('data-i18n');
+    current_weather.removeAttribute('data-i18n-html');
+    if (await shouldLocateOnLoad()) {
+        await loadWeather();
+    } else if (getLocationChoice() === 'declined' || (await getLocationPermission())?.state === 'denied') {
+        hideWidget();
+    } else {
+        askingForLocation = true;
+        render();
+    }
+}
+
+// Shows the translated text right away
 i18next.on('languageChanged', () => {
     render();
     if (loaded) {
